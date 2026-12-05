@@ -1,0 +1,100 @@
+name: Phase 2 Native MCP Build and Tests
+on:
+  push:
+    branches: [phase2-mcp]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-test:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      RUSTFLAGS: '-C target-cpu=sandybridge -C target-feature=+crt-static'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch pinned solver and enable native serialization
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git clone https://github.com/b-inary/postflop-solver.git engine
+          if ($LASTEXITCODE -ne 0) { throw 'Clone failed' }
+          git -C engine checkout --detach 9d1509fe5077d019825f833eed04b16d342dfda1
+          if ($LASTEXITCODE -ne 0) { throw 'Checkout failed' }
+          @'
+          impl PostFlopGame {
+              pub fn benchmark_node_count(&self) -> usize { self.node_arena.len() }
+          }
+          '@ | Add-Content -Encoding ascii engine/src/game/mod.rs
+          Copy-Item phase1/personal-solver.rs engine/examples/
+          git show e3559b86fb484df2b616b60fd04666b056d361f1:phase1/personal-solver.rs | Set-Content -Encoding utf8NoBOM engine/examples/phase1-legacy.rs
+          if ($LASTEXITCODE -ne 0) { throw 'Phase 1 source lookup failed' }
+          $toml = Get-Content engine/Cargo.toml -Raw
+          $toml = $toml.Replace('version = "2.0.0-rc.3"', 'version = "=2.0.0-rc.3"')
+          $extra = @'
+          [dependencies]
+          bincode_derive = "=2.0.0-rc.3"
+          serde_json = "=1.0.140"
+          sha2 = "=0.10.8"
+          windows-sys = { version = "=0.59.0", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_ProcessStatus"] }
+          '@
+          $toml = $toml.Replace('[dependencies]', $extra)
+          Set-Content -Encoding ascii engine/Cargo.toml $toml
+      - name: Build Release EXE
+        shell: pwsh
+        working-directory: engine
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust install failed' }
+          rustup target add x86_64-pc-windows-msvc --toolchain 1.85.1
+          if ($LASTEXITCODE -ne 0) { throw 'Target install failed' }
+          cargo +1.85.1 build --release --target x86_64-pc-windows-msvc --no-default-features --features bincode,rayon --example personal-solver --example phase1-legacy
+          if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
+      - name: Run regression and worker integration tests
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item engine/target/x86_64-pc-windows-msvc/release/examples/phase1-legacy.exe dist/personal-solver.exe
+          & phase1/test-ci.ps1
+          Copy-Item engine/target/x86_64-pc-windows-msvc/release/examples/personal-solver.exe dist/personal-solver.exe -Force
+      - name: Verify native MCP against cache from original Phase 1 binary
+        shell: pwsh
+        run: |
+          python phase2/test-mcp.py
+          if ($LASTEXITCODE -ne 0) { throw 'MCP integration failed' }
+      - name: Retest CLI with Phase 2 binary
+        shell: pwsh
+        run: |
+          $env:GITHUB_RUN_ATTEMPT += '-phase2'
+          & phase1/test-ci.ps1
+      - name: Package executable and corresponding source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item phase1/*.json,phase1/*.cmd,phase1/README_TH.md,phase2/README_MCP.md dist/
+          Copy-Item engine/LICENSE dist/LICENSE.txt
+          New-Item -ItemType Directory -Force dist/source | Out-Null
+          Copy-Item engine/Cargo.toml,engine/Cargo.lock,engine/LICENSE,engine/README.md dist/source/
+          Copy-Item engine/src,engine/examples -Recurse dist/source/
+          Copy-Item phase1 -Recurse dist/source/phase1
+          Copy-Item phase2 -Recurse dist/source/phase2
+          Copy-Item .github/workflows/build-phase2.yml,.github/workflows/build-phase1.yml,.github/workflows/build-phase0.yml dist/source/
+          Push-Location engine
+          cargo +1.85.1 vendor --locked ../dist/source/vendor | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency vendor failed' }
+          Pop-Location
+          @'
+          [source.crates-io]
+          replace-with = "vendored-sources"
+          [source.vendored-sources]
+          directory = "vendor"
+          '@ | Set-Content -Encoding ascii dist/source/vendor-config.toml
+          (Get-FileHash dist/personal-solver.exe -Algorithm SHA256).Hash | Set-Content -Encoding ascii dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PersonalSolver-Phase2-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
