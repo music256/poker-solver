@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "operation",
+    "input"
+  ],
+  "properties": {
+    "operation": {
+      "enum": [
+        "solve_spot",
+        "query_solution",
+        "manage_solutions"
+      ]
+    },
+    "input": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "solve_spot"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "input": {
+            "type": "object",
+            "required": [
+              "schema_version",
+              "street",
+              "board",
+              "starting_pot_bb",
+              "effective_stack_bb",
+              "ranges",
+              "range_source",
+              "rake",
+              "tree",
+              "settings"
+            ],
+            "properties": {
+              "schema_version": {
+                "const": "1.0"
+              },
+              "street": {
+                "enum": [
+                  "turn",
+                  "river"
+                ]
+              },
+              "board": {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 5,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[2-9TJQKA][cdhs]$"
+                }
+              },
+              "starting_pot_bb": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "effective_stack_bb": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "ranges": {
+                "type": "object",
+                "required": [
+                  "oop",
+                  "ip"
+                ],
+                "properties": {
+                  "oop": {
+                    "type": "string"
+                  },
+                  "ip": {
+                    "type": "string"
+                  }
+                }
+              },
+              "range_source": {
+                "enum": [
+                  "benchmark",
+                  "reference_solver",
+                  "assumed",
+                  "manual"
+                ]
+              },
+              "rake": {
+                "type": "object",
+                "required": [
+                  "rate",
+                  "cap_bb"
+                ],
+                "properties": {
+                  "rate": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "cap_bb": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                }
+              },
+              "tree": {
+                "type": "object",
+                "required": [
+                  "river",
+                  "add_allin_threshold",
+                  "force_allin_threshold",
+                  "merging_threshold"
+                ]
+              },
+              "settings": {
+                "type": "object",
+                "required": [
+                  "compression",
+                  "target_pct_pot",
+                  "max_iterations",
+                  "time_limit_s"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
