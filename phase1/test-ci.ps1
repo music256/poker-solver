@@ -7,7 +7,7 @@ function Invoke-Request($body, [bool]$expectError = $false) {
   $body | ConvertTo-Json -Depth 40 | Set-Content -Encoding utf8NoBOM $req
   $out = & $exe --cli $req
   $rc = $LASTEXITCODE
-  $v = ($out -join "\n") | ConvertFrom-Json
+  $v = ($out -join [Environment]::NewLine) | ConvertFrom-Json
   if ($expectError) {
     if ($rc -eq 0 -or $v.status -ne 'ERROR') { throw "Expected structured error: $out" }
   } elseif ($rc -ne 0 -or $v.status -eq 'ERROR') { throw "CLI failed: $out" }
