@@ -1,0 +1,216 @@
+name: Build Phase 0 v1.1 Windows
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      RUSTFLAGS: '-C target-cpu=sandybridge -C target-feature=+crt-static'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned engine and write runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git clone https://github.com/b-inary/postflop-solver.git engine
+          if ($LASTEXITCODE -ne 0) { throw 'Clone failed' }
+          git -C engine checkout --detach 9d1509fe5077d019825f833eed04b16d342dfda1
+          if ($LASTEXITCODE -ne 0) { throw 'Checkout failed' }
+          @'
+          // Diagnostic accessor; no changes to solver mathematics.
+          impl PostFlopGame {
+              pub fn benchmark_node_count(&self) -> usize { self.node_arena.len() }
+          }
+          '@ | Add-Content -Encoding ascii engine/src/game/mod.rs
+          @'
+          // SPDX-License-Identifier: AGPL-3.0-or-later
+          // PHASE_0_BENCHMARK_v1.1 - diagnostic runner, not an in-game assistant.
+          use postflop_solver::*;
+          use std::{mem, time::Instant, io::{self, Write}};
+          const ENGINE: &str = "9d1509fe5077d019825f833eed04b16d342dfda1";
+          const MIB: f64 = 1048576.0;
+          const RIVER_OOP: &str = "KK:0.25,99:0.5,77:0.5,44:0.5,JJ:0.5,TT:0.5,AKs:0.75,AKo:0.75,KQs,KQo,KJs:0.5,KTs:0.5,A9s,Q9s:0.5,J9s:0.5,T9s,98s:0.5,QJs,QTs,JTs,A5s,A3s,87s:0.5";
+          const RIVER_IP: &str = "AA:0.5,KK:0.5,99,77:0.5,QQ:0.5,JJ:0.5,TT:0.5,AKs,AKo:0.75,KQs,KQo:0.5,KJs,KTs,A9s:0.5,T9s:0.5,QJs,QTs,JTs,A5s,A4s:0.5,65s:0.5";
+          const TURN_OOP: &str = "AA,KK,QQ,88:0.5,JJ,TT,99:0.5,AQs,AQo:0.75,KQs,KQo:0.5,QJs,QTs:0.5,AKs,AKo:0.25,AJs:0.5,ATs:0.5,A5s:0.5,KJs:0.5,KTs:0.5,JTs";
+          const TURN_IP: &str = "QQ:0.25,88,44:0.5,JJ,TT,99,77:0.5,AQs,AQo:0.75,KQs,KQo:0.5,QJs,QTs,A8s,98s,87s,AKs:0.5,AJs:0.5,ATs:0.5,A5s:0.5,KJs:0.5,KTs:0.5,JTs,T9s,76s:0.5,65s:0.5";
+          #[repr(C)]
+          struct MemoryStatus { length:u32, load:u32, total_phys:u64, avail_phys:u64, total_page:u64, avail_page:u64, total_virtual:u64, avail_virtual:u64, avail_extended:u64 }
+          #[repr(C)]
+          struct ProcessMemory { cb:u32, faults:u32, peak_ws:usize, ws:usize, quota_peak_paged:usize, quota_paged:usize, quota_peak_nonpaged:usize, quota_nonpaged:usize, pagefile:usize, peak_pagefile:usize }
+          #[link(name="kernel32")]
+          extern "system" { fn GlobalMemoryStatusEx(s:*mut MemoryStatus)->i32; fn GetCurrentProcess()->isize; }
+          #[link(name="psapi")]
+          extern "system" { fn GetProcessMemoryInfo(h:isize, s:*mut ProcessMemory, cb:u32)->i32; }
+          fn available()->Result<u64,String> { unsafe { let mut s:MemoryStatus=mem::zeroed(); s.length=mem::size_of::<MemoryStatus>() as u32; if GlobalMemoryStatusEx(&mut s)==0 {Err("GlobalMemoryStatusEx failed".into())} else {Ok(s.avail_phys)} } }
+          fn process_memory() { unsafe { let mut s:ProcessMemory=mem::zeroed(); let cb=mem::size_of::<ProcessMemory>() as u32; s.cb=cb; if GetProcessMemoryInfo(GetCurrentProcess(),&mut s,cb)!=0 {println!("Peak RAM (MiB, working set): {:.2}",s.peak_ws as f64/MIB); println!("Peak process commit (MiB): {:.2}",s.peak_pagefile as f64/MIB); println!("Process page faults (soft + hard): {}",s.faults); println!("Actual disk paging: not measured; page faults alone do not establish disk paging");} else {println!("Warning: process memory measurement failed");} } }
+          fn tree_dump(tree:&mut ActionTree, path:&mut Vec<Action>)->Result<(),String> {
+              if tree.is_terminal_node(){ return Ok(()); }
+              let actions=tree.available_actions().to_vec();
+              println!("Abstract tree {:?}{} => {:?}",path,if tree.is_chance_node(){" [after chance]"}else{""},actions);
+              for a in actions { tree.play(a)?; path.push(a); tree_dump(tree,path)?; path.pop(); tree.undo()?; }
+              Ok(())
+          }
+          fn run(spot:&str, smoke:bool)->Result<(),String>{
+              let river=spot=="river";
+              if !river && spot!="turn" {return Err("Expected river or turn".into());}
+              let (board,oop,ip,pot,stack,target,max,limit) = if river {("Ks9d4c2h7s",RIVER_OOP,RIVER_IP,4000,8000,4.0f32,1000u32,120.0)} else {("Qc8h4h2s",TURN_OOP,TURN_IP,3600,8200,18.0f32,500u32,300.0)};
+              println!("\n=== PHASE_0_BENCHMARK_v1.1 / {} ===",spot.to_uppercase());
+              println!("Mode: {}",if smoke{"CI SMOKE - NOT A BENCHMARK"}else{"LOCAL BENCHMARK"});
+              println!("Engine: b-inary/postflop-solver 0.1.0 commit {ENGINE}; diagnostic node-count accessor only");
+              println!("Build: x86_64-pc-windows-msvc, sandybridge, release, static CRT; Rust 1.85.1; rayon only");
+              println!("CPU: {}; logical CPUs visible: {:?}",std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default(),std::thread::available_parallelism());
+              println!("Threads: 4; compression: OFF; node locking: OFF; bunching: OFF; Cash Drop: excluded");
+              println!("Board: {board}; Pot: {pot} chips; Effective stack: {stack} chips; 100 chips=1bb");
+              println!("OOP range: {oop}\nIP range: {ip}");
+              println!("Rake: 0.05; cap: 300 chips; thresholds add/force/merge: 0/0/0");
+              println!("Target: {} chips; max iterations: {max}; solve time limit: {limit}s (cooperative)",target);
+              let avail=available()?;
+              let budget=(2.5*1024.0*MIB).min(avail as f64*0.60) as u64;
+              println!("Initial available RAM (MiB): {:.2}; solver budget (MiB): {:.2}",avail as f64/MIB,budget as f64/MIB);
+              if avail < 512*1048576 {println!("Stop reason: LOW_AVAILABLE_RAM_BEFORE_TREE\nTarget Not Reached");return Ok(());}
+              let t=Instant::now();
+              let cards=CardConfig{range:[oop.parse().map_err(|e|format!("OOP parse: {e:?}"))?,ip.parse().map_err(|e|format!("IP parse: {e:?}"))?],flop:flop_from_str(&board[..6]).map_err(|e|format!("Flop: {e:?}"))?,turn:card_from_str(&board[6..8]).map_err(|e|format!("Turn: {e:?}"))?,river:if river{card_from_str(&board[8..10]).map_err(|e|format!("River: {e:?}"))?}else{NOT_DEALT}};
+              let turn_sizes=BetSizeOptions::try_from(("33%,75%,a","a"))?;
+              let river_sizes=BetSizeOptions::try_from((if river{"33%,75%,a"}else{"50%,100%,a"},"a"))?;
+              let config=TreeConfig{initial_state:if river{BoardState::River}else{BoardState::Turn},starting_pot:pot,effective_stack:stack,rake_rate:0.05,rake_cap:300.0,flop_bet_sizes:Default::default(),turn_bet_sizes:[turn_sizes.clone(),turn_sizes],river_bet_sizes:[river_sizes.clone(),river_sizes],turn_donk_sizes:None,river_donk_sizes:if river{None}else{Some(DonkSizeOptions{donk:vec![]})},add_allin_threshold:0.0,force_allin_threshold:0.0,merging_threshold:0.0};
+              let tree=ActionTree::new(config)?;
+              let tree_s=t.elapsed().as_secs_f64();
+              // Dump a separate identical abstract tree outside the measured build time.
+              let mut audit=ActionTree::new(tree.config().clone())?;
+              tree_dump(&mut audit,&mut Vec::new())?;
+              drop(audit);
+              let t=Instant::now();
+              let mut game=PostFlopGame::with_config(cards,tree)?;
+              println!("Tree build time (s; abstract+expanded): {:.6}",tree_s+t.elapsed().as_secs_f64());
+              println!("Tree nodes (actual stored nodes): {}",game.benchmark_node_count());
+              println!("Legal positive-weight private hands: OOP={} IP={}",game.private_cards(0).len(),game.private_cards(1).len());
+              let (normal,compressed)=game.memory_usage();
+              println!("Estimated RAM (MiB, uncompressed): {:.2}; compressed estimate: {:.2}",normal as f64/MIB,compressed as f64/MIB);
+              let avail2=available()?;
+              println!("Available RAM before allocate (MiB): {:.2}",avail2 as f64/MIB);
+              if normal>budget || normal> (avail2 as f64*0.60) as u64 {println!("Stop reason: MEMORY_BUDGET_EXCEEDED\nCompleted iterations: 0\nFinal exploitability: not measured\nTarget Not Reached");return Ok(());}
+              let t=Instant::now(); game.allocate_memory(false); println!("Allocation time (s): {:.6}",t.elapsed().as_secs_f64());
+              let t=Instant::now(); let mut exp=compute_exploitability(&game); let mut done=0u32;
+              let stop=loop {
+                  if !exp.is_finite(){return Err("Non-finite exploitability".into());}
+                  if exp<=target{break "TARGET_REACHED";}
+                  if smoke && done>=1{break "CI_SMOKE_LIMIT";}
+                  if done>=max{break "MAX_ITERATIONS";}
+                  if t.elapsed().as_secs_f64()>=limit{break "TIME_LIMIT";}
+                  solve_step(&game,done); done+=1;
+                  if done%10==0 || done==max || smoke || t.elapsed().as_secs_f64()>=limit {
+                      exp=compute_exploitability(&game);
+                      println!("Iteration {done}: exploitability {:.6} chips; elapsed {:.3}s",exp,t.elapsed().as_secs_f64());
+                      let _=io::stdout().flush();
+                  }
+              };
+              // An exact final evaluation even if the time limit was crossed between checks.
+              if done%10!=0 && done!=max && !smoke {exp=compute_exploitability(&game);}
+              if !exp.is_finite(){return Err("Non-finite final exploitability".into());}
+              let solve_s=t.elapsed().as_secs_f64();
+              println!("Solve time (s, including exploitability checks): {:.6}",solve_s);
+              println!("Completed iterations: {done}");
+              println!("Final exploitability: {:.8} chips | {:.8} bb | {:.8}% pot",exp,exp/100.0,100.0*exp/pot as f32);
+              println!("Stop reason: {stop}; {}",if exp<=target{"Target Reached"}else{"Target Not Reached"});
+              if solve_s>limit {println!("Warning: cooperative time limit exceeded during an iteration or exploitability calculation");}
+              let t=Instant::now(); finalize(&mut game); println!("Finalize time (s, excluded from solve time): {:.6}",t.elapsed().as_secs_f64());
+              println!("Root actions (actual): {:?}",game.available_actions());
+              println!("Errors / warnings: see above; completed normally");
+              Ok(())
+          }
+          fn main(){
+              let args:Vec<String>=std::env::args().collect();
+              let spot=args.get(1).map(|x|x.as_str()).unwrap_or("river");
+              let smoke=args.get(2).map(|s|s=="--smoke").unwrap_or(false);
+              if let Err(e)=rayon::ThreadPoolBuilder::new().num_threads(4).build_global(){eprintln!("ERROR: {e}");std::process::exit(1);}
+              let result=run(spot,smoke); process_memory();
+              if let Err(e)=result {eprintln!("ERROR: {e}\nStop reason: ERROR\nTarget Not Reached");std::process::exit(1);}
+          }
+          '@ | Set-Content -Encoding ascii engine/examples/phase0-benchmark.rs
+      - name: Compile Windows x64 for Sandy Bridge
+        shell: pwsh
+        working-directory: engine
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed' }
+          rustup target add x86_64-pc-windows-msvc --toolchain 1.85.1
+          if ($LASTEXITCODE -ne 0) { throw 'Target installation failed' }
+          cargo +1.85.1 build --release --target x86_64-pc-windows-msvc --no-default-features --features rayon --example phase0-benchmark
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Smoke test both spots (not benchmark results)
+        shell: pwsh
+        working-directory: engine
+        run: |
+          $exe = '.\target\x86_64-pc-windows-msvc\release\examples\phase0-benchmark.exe'
+          foreach ($spot in @('river','turn')) {
+            $out = & $exe $spot --smoke 2>&1
+            $exit = $LASTEXITCODE
+            $out | Write-Output
+            if ($exit -ne 0 -or (($out -join "`n") -notmatch 'Final exploitability: [0-9]')) { throw "Smoke test failed: $spot" }
+          }
+      - name: Package executable and corresponding source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist,dist/source | Out-Null
+          Copy-Item engine/target/x86_64-pc-windows-msvc/release/examples/phase0-benchmark.exe dist/
+          Copy-Item engine/LICENSE dist/LICENSE.txt
+          Copy-Item engine/Cargo.toml,engine/Cargo.lock,engine/LICENSE,engine/README.md dist/source/
+          Copy-Item engine/src,engine/examples -Recurse dist/source/
+          Copy-Item .github/workflows/build-phase0.yml dist/source/build-phase0.yml
+          Push-Location engine
+          cargo +1.85.1 vendor --locked ../dist/source/vendor | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency source packaging failed' }
+          Pop-Location
+          @'
+          [source.crates-io]
+          replace-with = "vendored-sources"
+          [source.vendored-sources]
+          directory = "vendor"
+          '@ | Set-Content -Encoding ascii dist/source/vendor-config.toml
+          @'
+          @echo off
+          setlocal
+          cd /d "%~dp0"
+          set "REPORT=REPORT.txt"
+          if exist "%REPORT%" copy /y "%REPORT%" "REPORT_previous.txt" >nul
+          > "%REPORT%" echo PHASE_0_BENCHMARK_v1.1 - LOCAL RUN %DATE% %TIME%
+          >> "%REPORT%" ver
+          >> "%REPORT%" echo Processor: %PROCESSOR_IDENTIFIER%
+          echo Running River, then Turn. Keep this window open.
+          echo Progress is written to REPORT.txt. No internet needed.
+          for %%S in (river turn) do (
+            echo Starting %%S ...
+            >> "%REPORT%" echo Starting %%S
+            phase0-benchmark.exe %%S >> "%REPORT%" 2>&1
+            if errorlevel 1 (
+              >> "%REPORT%" echo WARNING: %%S process exited with an error. See output above.
+              echo %%S reported an error. See REPORT.txt.
+            ) else (
+              echo %%S ended. See REPORT.txt for its actual stop reason.
+            )
+          )
+          echo Finished. Opening REPORT.txt...
+          start "" notepad.exe "%REPORT%"
+          echo Send REPORT.txt to ChatGPT and Gemini. No automatic upload.
+          pause
+          '@ | Set-Content -Encoding ascii dist/RUN_BENCHMARK.cmd
+          @'
+          PHASE_0_BENCHMARK_v1.1
+
+          Extract the entire ZIP into a writable folder. Close other heavy programs. Plug in AC power. Double-click RUN_BENCHMARK.cmd. It runs both spots sequentially, records REPORT.txt and opens it in Notepad. Send REPORT.txt to your analysts. If interrupted, the partial report is still available. A subsequent run backs up REPORT.txt as REPORT_previous.txt.
+
+          This is an unsigned diagnostic executable, not an installer. Verify the SHA256 if desired using PowerShell Get-FileHash. Use only the artifact generated by your own workflow. Do not disable Windows security.
+
+          No solver algorithm changes: a diagnostic accessor reports the stored game tree node count. Fixed inputs from Gemini v1.0 and approved v1.1. Memory uses MiB/GiB (2.5 GiB cap). Time limit is cooperative; an iteration/final check can overrun it. Page fault count is not actual disk paging. The source folder includes patched engine, benchmark source, lockfile, vendored dependencies and workflow. AGPL-3.0-or-later. NO WARRANTY.
+          '@ | Set-Content -Encoding ascii dist/README.txt
+          (Get-FileHash dist/phase0-benchmark.exe -Algorithm SHA256).Hash | Set-Content -Encoding ascii dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PHASE_0_BENCHMARK_v1.1-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
