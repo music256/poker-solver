@@ -2,7 +2,7 @@
 use postflop_solver::*;
 use serde_json::{Value,json};
 use sha2::{Sha256,Digest};
-use std::{fs,io::{self,Read,Write},path::{Path,PathBuf},process::{Command,Stdio},time::{Instant,Duration},os::windows::io::AsRawHandle};
+use std::{fs,io::{self,Read,Write,BufRead},path::{Path,PathBuf},process::{Command,Stdio},time::{Instant,Duration},os::windows::io::AsRawHandle,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
 use windows_sys::Win32::{Foundation::CloseHandle,System::{JobObjects::*,SystemInformation::{GlobalMemoryStatusEx,MEMORYSTATUSEX},ProcessStatus::{GetProcessMemoryInfo,PROCESS_MEMORY_COUNTERS},Threading::{GetCurrentProcess,CreateMutexW,WaitForSingleObject,ReleaseMutex,CreateEventW,OpenEventW,SetEvent,EVENT_MODIFY_STATE}}};
 const ENGINE:&str="9d1509fe5077d019825f833eed04b16d342dfda1";
 const MIB:u64=1048576;
@@ -101,7 +101,9 @@ fn control(v:&Value)->R<Value>{
  Ok(json!({"status":"CANCEL_REQUESTED","job_id":m["job_id"]}))
 }
 struct Active(PathBuf);impl Drop for Active{fn drop(&mut self){let _=fs::remove_file(&self.0);}}
-fn supervise(v:&Value)->R<Value>{
+fn supervise(v:&Value)->R<Value>{supervise_cancel(v,None)}
+fn supervise_cancel(v:&Value,cancel:Option<&AtomicBool>)->R<Value>{
+ if cancel.is_some_and(|c|c.load(Ordering::Acquire)){return Err(fail("CANCELLED"))}
  if v["operation"]=="manage_solutions" && (v["input"]["action"]=="status"||v["input"]["action"]=="cancel"){return control(&v["input"])}
 
  let mutex_name:Vec<u16>="Local\\PersonalSolver-v1-cache".encode_utf16().chain(Some(0)).collect();let mutex=Handle(unsafe{CreateMutexW(std::ptr::null(),0,mutex_name.as_ptr())});if mutex.0.is_null(){return Err(fail("SAFETY_GUARD_UNAVAILABLE: mutex"))}let wait=unsafe{WaitForSingleObject(mutex.0,0)};if wait!=0&&wait!=128{return Err(fail("BUSY: active job"))}
@@ -119,7 +121,69 @@ fn supervise(v:&Value)->R<Value>{
  let active=active_path()?;let _active=Active(active.clone());let tmp=active.with_extension("tmp");write(&tmp,&json!({"job_id":job_id,"event":name,"operation":v["operation"],"worker_pid":pid}))?;if active.exists(){fs::remove_file(&active).map_err(err)?;}fs::rename(&tmp,&active).map_err(err)?;
 let mut stdin=child.stdin.take().ok_or("worker stdin")?;serde_json::to_writer(&mut stdin,v).map_err(err)?;drop(stdin);
  let limit=if v["operation"]=="solve_spot"{v["input"]["settings"]["time_limit_s"].as_f64().unwrap_or(300.).clamp(0.001,3600.)+60.}else{120.};let t=Instant::now();
- loop{if let Some(status)=child.try_wait().map_err(err)?{if !status.success(){return Err(fail("WORKER_CRASH: nonzero exit (possible memory limit)"))}return read(&report)}if unsafe{WaitForSingleObject(event.0,0)}==0{return Err(fail("CANCELLED"))}if t.elapsed()>Duration::from_secs_f64(limit){return Err(fail("TIME_LIMIT_REACHED: hard watchdog"))}if available()?<64*MIB{return Err(fail("MEMORY_PRESSURE"))}std::thread::sleep(Duration::from_millis(50));}
+ loop{if let Some(status)=child.try_wait().map_err(err)?{if !status.success(){return Err(fail("WORKER_CRASH: nonzero exit (possible memory limit)"))}return read(&report)}if cancel.is_some_and(|c|c.load(Ordering::Acquire))||unsafe{WaitForSingleObject(event.0,0)}==0{return Err(fail("CANCELLED"))}if t.elapsed()>Duration::from_secs_f64(limit){return Err(fail("TIME_LIMIT_REACHED: hard watchdog"))}if available()?<64*MIB{return Err(fail("MEMORY_PRESSURE"))}std::thread::sleep(Duration::from_millis(50));}
  })();if result.is_err(){let _=child.kill();let _=child.wait();}let _=fs::remove_file(report);let _=fs::remove_dir_all(p.join(format!(".pending-{pid}")));result
 }
-fn main(){let args:Vec<String>=std::env::args().collect();let result=match args.get(1).map(String::as_str){Some("--worker")=>{let mut s=String::new();match io::stdin().take(16*MIB).read_to_string(&mut s){Ok(_)=>serde_json::from_str::<Value>(&s).map_err(err).and_then(|v|worker(&v,args.get(2).and_then(|s|s.parse().ok()).unwrap_or(0))),Err(e)=>Err(err(e))}},Some("--cli")=>args.get(2).ok_or_else(||fail("INVALID_INPUT: request path")).and_then(|p|read(Path::new(p))).and_then(|v|supervise(&v)),Some("--mcp")=>Err(fail("MCP_RESERVED_FOR_PHASE_2")),_=>Err(fail("usage: personal-solver --cli request.json"))};let v=output(result);println!("{}",serde_json::to_string_pretty(&v).unwrap());if v["status"]=="ERROR"&&args.get(1).map(String::as_str)!=Some("--worker"){std::process::exit(1)}}
+fn main(){let args:Vec<String>=std::env::args().collect();if args.get(1).map(String::as_str)==Some("--mcp"){if let Err(e)=mcp(){eprintln!("MCP transport: {e}");std::process::exit(1)}return;}let result=match args.get(1).map(String::as_str){Some("--worker")=>{let mut s=String::new();match io::stdin().take(16*MIB).read_to_string(&mut s){Ok(_)=>serde_json::from_str::<Value>(&s).map_err(err).and_then(|v|worker(&v,args.get(2).and_then(|s|s.parse().ok()).unwrap_or(0))),Err(e)=>Err(err(e))}},Some("--cli")=>args.get(2).ok_or_else(||fail("INVALID_INPUT: request path")).and_then(|p|read(Path::new(p))).and_then(|v|supervise(&v)),_=>Err(fail("usage: personal-solver --cli request.json"))};let v=output(result);println!("{}",serde_json::to_string_pretty(&v).unwrap());if v["status"]=="ERROR"&&args.get(1).map(String::as_str)!=Some("--worker"){std::process::exit(1)}}
+
+const MCP_VERSION:&str="0.2.0";
+struct McpJob{ id:String,cancel:Arc<AtomicBool>,result:Arc<Mutex<Option<Value>>>,thread:Option<std::thread::JoinHandle<()>> }
+impl McpJob {
+ fn snapshot(&self)->R<Value>{let r=self.result.lock().map_err(err)?;Ok(match &*r{Some(v)=>json!({"job_id":self.id,"status":if v["status"]=="ERROR"{if v["error"]=="CANCELLED"{"CANCELLED"}else{"ERROR"}}else{"COMPLETED"},"result":v}),None=>json!({"job_id":self.id,"status":if self.cancel.load(Ordering::Acquire){"CANCEL_REQUESTED"}else{"RUNNING"}})})}
+ fn running(&self)->bool{self.result.lock().map(|x|x.is_none()).unwrap_or(false)}
+}
+fn tool_defs()->Value{
+ let sizes=json!({"type":"object","required":["bet","raise"],"properties":{"bet":{"type":"array","items":{"type":"string"},"maxItems":8},"raise":{"type":"array","items":{"type":"string"},"maxItems":8}},"additionalProperties":false});
+ let street=json!({"type":"object","required":["oop","ip"],"properties":{"oop":sizes,"ip":sizes,"donk":{"type":["array","null"],"items":{"type":"string"}}}});
+ json!([
+ {"name":"solve_spot","description":"Offline study only. Solve a heads-up NLHE turn/river spot using explicit weighted conditional ranges, BB and bet tree. Starts an asynchronous local job. Poll manage_solutions job_status with job_id; never invent strategy. Cache reused if exact input matches.","inputSchema":{"type":"object","required":["schema_version","street","board","starting_pot_bb","effective_stack_bb","ranges","range_source","rake","tree","settings"],"properties":{"schema_version":{"const":"1.0","type":"string"},"street":{"enum":["turn","river"],"type":"string"},"board":{"type":"array","minItems":4,"maxItems":5,"uniqueItems":true,"items":{"type":"string","pattern":"^[2-9TJQKA][cdhs]$"}},"starting_pot_bb":{"type":"number","exclusiveMinimum":0},"effective_stack_bb":{"type":"number","exclusiveMinimum":0},"ranges":{"type":"object","required":["oop","ip"],"properties":{"oop":{"type":"string"},"ip":{"type":"string"}}},"range_source":{"type":"string","enum":["benchmark","reference_solver","assumed","manual"]},"rake":{"type":"object","required":["rate","cap_bb"],"properties":{"rate":{"type":"number","minimum":0,"maximum":1},"cap_bb":{"type":"number","minimum":0}}},"tree":{"type":"object","required":["river","add_allin_threshold","force_allin_threshold","merging_threshold"],"properties":{"turn":street,"river":street,"add_allin_threshold":{"type":"number","minimum":0},"force_allin_threshold":{"type":"number","minimum":0},"merging_threshold":{"type":"number","minimum":0}}},"settings":{"type":"object","required":["compression","target_pct_pot","max_iterations","time_limit_s"],"properties":{"compression":{"type":"boolean"},"target_pct_pot":{"type":"number","exclusiveMinimum":0},"max_iterations":{"type":"integer","minimum":1,"maximum":100000},"time_limit_s":{"type":"number","minimum":0.001,"maximum":3600}}}}}},
+ {"name":"query_solution","description":"Read an existing native solution without solving again. Root node_path=[]; follow exact available_actions; turn check-check river example [\"Check\",\"Check\",\"river:Ah\"]. Action sizes are engine chips (100=1bb); EV BB fold-zero; frequencies and equity 0..1. Optional combo filter (e.g. AQs or AhQh), pagination.","inputSchema":{"type":"object","required":["solution_id","node_path"],"properties":{"solution_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"node_path":{"type":"array","items":{"type":"string"},"maxItems":128},"combo":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}}}},
+ {"name":"manage_solutions","description":"List/inspect cached solutions; job_status polls asynchronous solve/query and job_cancel requests cancellation by job_id. status/cancel refer to shared CLI worker. Export to a new directory or delete only with explicit user authorization and confirm=true.","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["list","inspect","export","delete","status","cancel","job_status","job_cancel"]},"solution_id":{"type":"string"},"destination":{"type":"string"},"confirm":{"type":"boolean"},"job_id":{"type":"string"}}}}
+ ])
+}
+fn launch_job(jobs:&mut Vec<McpJob>,operation:&str,args:&Value)->R<Value>{
+ if jobs.iter().any(|j|j.running()){return Err(fail("BUSY: active MCP job; poll manage_solutions"))}
+ while jobs.len()>=8{jobs.remove(0);}
+ let id=format!("mcp-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?.as_nanos());
+ let cancel=Arc::new(AtomicBool::new(false));let result=Arc::new(Mutex::new(None));let c=cancel.clone();let r=result.clone();let req=json!({"operation":operation,"input":args});
+ let thread=std::thread::spawn(move||{let v=std::panic::catch_unwind(||output(supervise_cancel(&req,Some(&c)))).unwrap_or_else(|_|json!({"status":"ERROR","error":"WORKER_CRASH: supervisor panic"}));if let Ok(mut slot)=r.lock(){*slot=Some(v);}});
+ jobs.push(McpJob{id:id.clone(),cancel,result,thread:Some(thread)});
+ Ok(json!({"job_id":id,"status":"RUNNING","poll":"manage_solutions(action=job_status, job_id)"}))
+}
+fn mcp_call(jobs:&mut Vec<McpJob>,name:&str,args:&Value)->R<Value>{
+ if !args.is_object(){return Err(fail("INVALID_INPUT: arguments must be object"))}
+ match name{
+ "solve_spot"=>{resolve(args)?;launch_job(jobs,name,args)},
+ "query_solution"=>{valid_id(text(&args["solution_id"])?)?;if !args["node_path"].is_array(){return Err(fail("INVALID_INPUT: node_path"))} // async loading avoids protocol timeout on large binary
+ launch_job(jobs,name,args)},
+ "manage_solutions"=>{let a=text(&args["action"])?;match a{
+ "job_status"|"job_cancel"=>{let id=text(&args["job_id"])?;let j=jobs.iter().find(|j|j.id==id).ok_or("JOB_NOT_FOUND")?;if a=="job_cancel"&&j.running(){j.cancel.store(true,Ordering::Release);}j.snapshot()},
+ "status"|"cancel"=>supervise(&json!({"operation":name,"input":args})),
+ "list"|"inspect"|"export"|"delete"=>{if (a=="export"||a=="delete")&&args["confirm"]!=true{return Err(fail("INVALID_INPUT: explicit confirm=true required"))}supervise(&json!({"operation":name,"input":args}))},
+ _=>Err(fail("INVALID_INPUT: manage action"))}},
+ _=>Err(fail("UNKNOWN_TOOL"))
+ }
+}
+fn rpc_error(id:Value,code:i32,message:&str)->Value{json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})}
+fn rpc_result(id:Value,r:Value)->Value{json!({"jsonrpc":"2.0","id":id,"result":r})}
+fn rpc_write(w:&mut impl Write,v:&Value)->R<()>{serde_json::to_writer(&mut *w,v).map_err(err)?;w.write_all(b"\n").map_err(err)?;w.flush().map_err(err)}
+fn mcp()->R<()>{
+ let mut jobs:Vec<McpJob>=Vec::new();let stdin=io::stdin();let mut input=stdin.lock();let stdout=io::stdout();let mut out=stdout.lock();let mut initialized=false;let mut line=Vec::new();
+ let transport=(||->R<()>{loop{
+ line.clear();let n=(&mut input).take(1024*1024+1).read_until(b'\n',&mut line).map_err(err)?;if n==0{break}if n>1024*1024{return Err(fail("request line too large"))}
+ let v:Value=match serde_json::from_slice(&line){Ok(v)=>v,Err(_)=>{rpc_write(&mut out,&rpc_error(Value::Null,-32700,"Parse error"))?;continue}};
+ if !v.is_object()||v["jsonrpc"]!="2.0"||!v["method"].is_string(){rpc_write(&mut out,&rpc_error(v["id"].clone(),-32600,"Invalid Request"))?;continue}
+ let method=v["method"].as_str().unwrap();let id=v["id"].clone();let params=&v["params"];if v.get("id").is_none(){if method=="notifications/initialized"{initialized=true;}continue}
+ let response=match method{
+ "initialize"=>{let requested=params["protocolVersion"].as_str().unwrap_or("");let version=if ["2024-11-05","2025-03-26","2025-06-18","2025-11-25"].contains(&requested){requested}else{"2025-11-25"};rpc_result(id,json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"personal-solver","version":MCP_VERSION},"instructions":"Local offline poker study only. solve_spot and query_solution return job_id; poll manage_solutions job_status until completed. Never fabricate output; no real-time play assistance."}))},
+ "ping"=>rpc_result(id,json!({})),
+ _ if !initialized=>rpc_error(id,-32002,"Server not initialized"),
+ "tools/list"=>rpc_result(id,json!({"tools":tool_defs()})),
+ "tools/call"=>{let name=params["name"].as_str().unwrap_or("");if !["solve_spot","query_solution","manage_solutions"].contains(&name){rpc_error(id,-32602,"Unknown tool")}else{let empty=json!({});let a=params.get("arguments").unwrap_or(&empty);let result=output(mcp_call(&mut jobs,name,a));let is_error=result["status"]=="ERROR"||result["status"]=="CANCELLED";rpc_result(id,json!({"content":[{"type":"text","text":serde_json::to_string(&result).map_err(err)?}],"isError":is_error}))}},
+ _=>rpc_error(id,-32601,"Method not found")};
+ rpc_write(&mut out,&response)?;
+ }Ok(())})();
+ for j in &jobs{j.cancel.store(true,Ordering::Release);}
+ for mut j in jobs{if let Some(t)=j.thread.take(){let _=t.join();}}
+ transport
+}
