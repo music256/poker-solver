@@ -1,0 +1,81 @@
+{
+  "operation": "solve_spot",
+  "input": {
+    "schema_version": "1.0",
+    "street": "river",
+    "board": [
+      "Ks",
+      "9d",
+      "4c",
+      "2h",
+      "7s"
+    ],
+    "starting_pot_bb": 40,
+    "effective_stack_bb": 80,
+    "ranges": {
+      "oop": "KK:0.25,99:0.5,77:0.5,44:0.5,JJ:0.5,TT:0.5,AKs:0.75,AKo:0.75,KQs,KQo,KJs:0.5,KTs:0.5,A9s,Q9s:0.5,J9s:0.5,T9s,98s:0.5,QJs,QTs,JTs,A5s,A3s,87s:0.5",
+      "ip": "AA:0.5,KK:0.5,99,77:0.5,QQ:0.5,JJ:0.5,TT:0.5,AKs,AKo:0.75,KQs,KQo:0.5,KJs,KTs,A9s:0.5,T9s:0.5,QJs,QTs,JTs,A5s,A4s:0.5,65s:0.5"
+    },
+    "range_source": "benchmark",
+    "rake": {
+      "rate": 0.05,
+      "cap_bb": 3
+    },
+    "tree": {
+      "turn": {
+        "oop": {
+          "bet": [
+            "33%",
+            "75%",
+            "a"
+          ],
+          "raise": [
+            "a"
+          ]
+        },
+        "ip": {
+          "bet": [
+            "33%",
+            "75%",
+            "a"
+          ],
+          "raise": [
+            "a"
+          ]
+        }
+      },
+      "river": {
+        "oop": {
+          "bet": [
+            "33%",
+            "75%",
+            "a"
+          ],
+          "raise": [
+            "a"
+          ]
+        },
+        "ip": {
+          "bet": [
+            "33%",
+            "75%",
+            "a"
+          ],
+          "raise": [
+            "a"
+          ]
+        },
+        "donk": null
+      },
+      "add_allin_threshold": 0,
+      "force_allin_threshold": 0,
+      "merging_threshold": 0
+    },
+    "settings": {
+      "compression": false,
+      "target_pct_pot": 0.1,
+      "max_iterations": 1000,
+      "time_limit_s": 120
+    }
+  }
+}
