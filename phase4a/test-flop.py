@@ -91,12 +91,15 @@ def exercise(process, cache):
         river = turn + ["Check", "Check", "river:3s"]
         requests = [{"node_path": [], "combo": "AA"}, {"node_path": turn, "combo": "AA"},
                     {"node_path": river, "combo": "AA"}]
-        batch = query(sid, nodes=requests)["nodes"]
+        batch_result = query(sid, nodes=requests)
+        batch = batch_result["nodes"]
         assert [node["street"] for node in batch] == ["flop", "turn", "river"]
         assert all(node["ev_baseline"] == "decision_point_fold_zero" for node in batch)
         assert all(node["combos"] for node in batch)
         for index, request in enumerate(requests):
-            assert batch[index] == query(sid, **request), (request, batch[index])
+            single = query(sid, **request)
+            assert single.pop("range_provenance", None) == batch_result.get("range_provenance")
+            assert batch[index] == single, (request, batch[index])
         assert not query(sid, node_path=[])["combos"]
         print(f"PASS native flop, turn and river traversal, batch equality, compression={compression}")
 

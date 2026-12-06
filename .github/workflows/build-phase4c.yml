@@ -63,6 +63,11 @@ jobs:
           Copy-Item engine/target/x86_64-pc-windows-msvc/release/examples/phase1-legacy.exe dist/personal-solver.exe
           & phase1/test-ci.ps1
           Copy-Item engine/target/x86_64-pc-windows-msvc/release/examples/personal-solver.exe dist/personal-solver.exe -Force
+      - name: Check persisted provenance and converged cache reuse
+        shell: pwsh
+        run: |
+          python phase4b/test-provenance.py
+          if ($LASTEXITCODE -ne 0) { throw 'Phase 4C provenance acceptance failed' }
       - name: Verify legacy MCP, cache compatibility and Phase 4A
         shell: pwsh
         run: |
@@ -77,8 +82,3 @@ jobs:
         run: |
           python phase4b/test-synthetic.py
           if ($LASTEXITCODE -ne 0) { throw 'Phase 4B synthetic acceptance failed' }
-      - name: Check persisted provenance and converged cache reuse
-        shell: pwsh
-        run: |
-          python phase4b/test-provenance.py
-          if ($LASTEXITCODE -ne 0) { throw 'Phase 4C provenance acceptance failed' }
