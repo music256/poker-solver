@@ -32,7 +32,7 @@ jobs:
           }
           '@ | Add-Content -Encoding ascii engine/src/game/mod.rs
           Copy-Item phase1/personal-solver.rs engine/examples/
-          Copy-Item phase1/range_manager -Recurse engine/examples/
+          Copy-Item phase1/range_manager,phase1/hand_history -Recurse engine/examples/
           git show e3559b86fb484df2b616b60fd04666b056d361f1:phase1/personal-solver.rs | Set-Content -Encoding utf8NoBOM engine/examples/phase1-legacy.rs
           if ($LASTEXITCODE -ne 0) { throw 'Legacy source lookup failed' }
           $toml = Get-Content engine/Cargo.toml -Raw
@@ -82,3 +82,8 @@ jobs:
         run: |
           python phase4b/test-synthetic.py
           if ($LASTEXITCODE -ne 0) { throw 'Phase 4B synthetic acceptance failed' }
+      - name: Verify the Natural8 parser with synthetic hand histories
+        shell: pwsh
+        run: |
+          python phase4c/test-parser.py
+          if ($LASTEXITCODE -ne 0) { throw 'Phase 4C parser acceptance failed' }

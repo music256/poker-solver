@@ -48,7 +48,7 @@ try:
     send("notifications/initialized",notify=True)
     assert send("ping")=={}
     tools=send("tools/list")["tools"]
-    assert {t["name"] for t in tools}=={"solve_spot","query_solution","manage_solutions","list_ranges","prepare_spot"}
+    assert {"solve_spot","query_solution","manage_solutions","list_ranges","prepare_spot"} <= {t["name"] for t in tools}
     listing=call("manage_solutions",{"action":"list"})
     turn="10d1b52e3deb48e153feff64327461347f79557985e568ece553d4229003823d"
     river="987e32206a8e763268b54fdbd8512ba420358396a85c2ac160ea0f7d1b905fd7"

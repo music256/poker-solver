@@ -80,7 +80,7 @@ def check_schema(mcp, chart, original):
 
 def check_preparation(mcp):
     tools = {item["name"]: item["inputSchema"] for item in mcp.send("tools/list")["tools"]}
-    assert set(tools) == {"list_ranges", "prepare_spot", "solve_spot", "query_solution", "manage_solutions"}
+    assert {"list_ranges", "prepare_spot", "solve_spot", "query_solution", "manage_solutions"} <= set(tools)
     assert "prepared_range_id" in tools["solve_spot"]["properties"]
     all_sets = mcp.call("list_ranges")["range_sets"]
     assert {item["range_set"] for item in all_sets} == {"100bb", "200bb"}

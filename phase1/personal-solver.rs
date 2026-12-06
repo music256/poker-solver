@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+#![recursion_limit = "256"]
 use postflop_solver::*;
 mod range_manager;
+mod hand_history;
 use serde_json::{Value,json};
 use sha2::{Sha256,Digest};
 use std::{fs,io::{self,Read,Write,BufRead},path::{Path,PathBuf},process::{Command,Stdio},time::{Instant,Duration},os::windows::io::AsRawHandle,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
@@ -400,6 +402,7 @@ fn tool_defs()->Value{
  tools.as_array_mut().expect("MCP tools array").extend(
   range_manager::tool_definitions().as_array().expect("range tools array").iter().cloned()
  );
+ tools.as_array_mut().expect("MCP tools array").push(hand_history::tool());
  tools
 }
 fn launch_job(jobs:&mut Vec<McpJob>,operation:&str,args:&Value)->R<Value>{
@@ -425,6 +428,7 @@ fn launch_job(jobs:&mut Vec<McpJob>,operation:&str,args:&Value)->R<Value>{
 fn mcp_call(jobs:&mut Vec<McpJob>,name:&str,args:&Value)->R<Value>{
  if !args.is_object(){return Err(fail("INVALID_INPUT: arguments must be object"))}
  match name{
+ "parse_hand_history"=>Ok(hand_history::call(args)),
  "list_ranges"=>Ok(range_manager::list(args).unwrap_or_else(range_manager::RangeError::into_value)),
  "prepare_spot"=>Ok(range_manager::prepare(args).unwrap_or_else(range_manager::RangeError::into_value)),
  "solve_spot"=>{
@@ -465,7 +469,7 @@ fn mcp()->R<()>{
  "ping"=>rpc_result(id,json!({})),
  _ if !initialized=>rpc_error(id,-32002,"Server not initialized"),
  "tools/list"=>rpc_result(id,json!({"tools":tool_defs()})),
- "tools/call"=>{let name=params["name"].as_str().unwrap_or("");if !["solve_spot","query_solution","manage_solutions","list_ranges","prepare_spot"].contains(&name){rpc_error(id,-32602,"Unknown tool")}else{let empty=json!({});let a=params.get("arguments").unwrap_or(&empty);let result=output(mcp_call(&mut jobs,name,a));let is_error=result["status"]=="ERROR"||result["status"]=="CANCELLED";rpc_result(id,json!({"content":[{"type":"text","text":serde_json::to_string(&result).map_err(err)?}],"isError":is_error}))}},
+ "tools/call"=>{let name=params["name"].as_str().unwrap_or("");if !["solve_spot","query_solution","manage_solutions","list_ranges","prepare_spot","parse_hand_history"].contains(&name){rpc_error(id,-32602,"Unknown tool")}else{let empty=json!({});let a=params.get("arguments").unwrap_or(&empty);let result=output(mcp_call(&mut jobs,name,a));let is_error=result["status"]=="ERROR"||result["status"]=="CANCELLED";rpc_result(id,json!({"content":[{"type":"text","text":serde_json::to_string(&result).map_err(err)?}],"isError":is_error}))}},
  _=>rpc_error(id,-32601,"Method not found")};
  rpc_write(&mut out,&response)?;
  }Ok(())})();

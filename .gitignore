@@ -11,3 +11,7 @@
 **/prepared-ranges-v1/
 **/PersonalSolver/cache/
 **/corrected-f01.5*.json
+**/PHASE4C_FINAL_SPEC.md
+**/phase4c-private/
+**/*.hh
+**/private-benchmarks/
