@@ -123,6 +123,14 @@ def check_accounts(mcp):
     assert cashout["accounting_status"] == "UNVERIFIED"
     assert cashout["cashouts"][0]["reported_amounts_cents"] == [105]
     assert cashout["pot_reconciliation"]["computed_total"] == "3.05"
+    external = BASE.replace("Board [3d Jc 5h 7s Td]", "Jackpot payout $5\nBoard [3d Jc 5h 7s Td]")
+    result = parse(mcp, external)
+    assert result["external_payouts"][0]["reported_amounts_cents"] == [500]
+    assert "EXTERNAL_PAYOUT_UNVERIFIED" in reasons(result)
+    assert result["pot_reconciliation"]["computed_total"] == "3.05"
+    assert result["pot_reconciliation"]["awards_total"] == "2.90"
+    assert result["accounting_status"] == "UNVERIFIED"
+
     no_deduction = BASE.replace(" | Fortune $0", "")
     assert parse(mcp, no_deduction)["observed_fees"]["fortune"] is None
 
@@ -149,6 +157,20 @@ Uncalled bet ($0.3) returned to Hero
     assert three["flop_player_count"] == 3 and three["accounting_status"] == "MATCH"
     assert "MULTIWAY_FLOP_UNSUPPORTED" in reasons(three) and three["refund_total_cents"] == 30
     assert [len(s["players"]) for s in three["street_snapshots"]] == [3, 2, 2]
+    side = jam.replace("bb11: folds\nUncalled bet ($0.3) returned to Hero", "bb11: calls $0.3")
+    side = side.replace("*** TURN *** [3d Jc 5h] [7s]", "*** TURN *** [3d Jc 5h] [7s]\nbb11: checks\nHero: checks")
+    side += """bb11: checks
+Hero: checks
+utg22 collected $0.65 from main pot
+Hero collected $0.6 from side pot-1
+*** SUMMARY ***
+Total pot $1.25 | Rake $0
+"""
+    report = parse(mcp, side, range_set="100bb")
+    assert report["accounting_status"] == "MATCH"
+    assert {"MULTIWAY_FLOP_UNSUPPORTED", "SIDE_POT_UNSUPPORTED"} <= reasons(report)
+    heads_up_nulls(report)
+
     cash_three = jam.replace("sb66: posts", "Cash Drop to Pot : total $0.7\nsb66: posts")
     both_blocked = parse(mcp, cash_three + minimal_summary("$1.35", "$1.35"), range_set="100bb")
     assert {"CASH_DROP_CHART_UNSUPPORTED", "MULTIWAY_FLOP_UNSUPPORTED"} <= reasons(both_blocked)

@@ -5,6 +5,10 @@ impl Hand {
     pub(super) fn output(mut self, request: Request) -> Value {
         let ledger = &self.ledger;
         let settled = &self.settlement;
+        let contributions: Money = ledger.players.iter().map(|p| p.paid).sum();
+        let refunds: Money = ledger.players.iter().map(|p| p.refunded).sum();
+        let external_additions = ledger.drop.unwrap_or(0);
+        let computed = contributions - refunds + external_additions;
         let fees = &settled.reported.fees;
         let active = ledger.players.iter().filter(|p| p.active).count();
         let flop = ledger.snapshots.first();
@@ -31,7 +35,8 @@ impl Hand {
                 "UNVERIFIED"
             } else if reported.is_none() {
                 "NOT_REPORTED"
-            } else if reported != Some(ledger.pot)
+            } else if reported != Some(computed)
+                || computed != ledger.pot
                 || !consistent_awards
                 || (cuts_verified && !debit_matches)
             {
@@ -191,12 +196,13 @@ impl Hand {
             "players":ledger.players,"flop_player_count":count,"oop_position":oop,"ip_position":ip,
             "effective_stack_preflop_bb":start,"effective_stack_postflop_bb":stack,"solver_root":root,
             "street_snapshots":snapshots,"ledger":ledger.events,"actual_postflop_line":postflop,"sizing_hints":hints,
-            "cash_drop_cents":ledger.drop,"cashouts":settled.cashouts,"shared_board_prefix":settled.shared_prefix,
+            "cash_drop_cents":ledger.drop,"cashouts":settled.cashouts,"external_payouts":settled.external_payouts,"shared_board_prefix":settled.shared_prefix,
             "runouts":runouts,"observed_fees":observed_fees,"pot_awards":serialize_awards(ledger,actual_awards),
             "refund_total_cents":ledger.players.iter().map(|p|p.refunded).sum::<Money>(),
             "accounting_status":accounting,"pot_reconciliation":{"status":accounting,
-                "computed_total":dollars(ledger.pot),"reported_total":reported.map(dollars),
-                "difference":reported.map(|r|dollars(ledger.pot-r)),"awards_total":dollars(awards),"deductions_total":dollars(fees_total)},
+                "computed_total":dollars(computed),"reported_total":reported.map(dollars),
+                               "difference":reported.map(|r|dollars(computed-r)),"awards_total":dollars(awards),"deductions_total":dollars(fees_total),
+               "contributions_total":dollars(contributions),"refunds_total":dollars(refunds),"external_additions_total":dollars(external_additions)},
             "range_set":request.range_set,"available_range_sets":available_range_sets,"selected_chart":selected_chart,
             "preflop_line":context.diagnostic(ledger),"ready_to_prepare":ready,"prepare_spot_input":prepared_input,"auto_solve":false,
             "required_solver_config":["rake","tree","settings"],

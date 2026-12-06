@@ -87,3 +87,56 @@ jobs:
         run: |
           python phase4c/test-parser.py
           if ($LASTEXITCODE -ne 0) { throw 'Phase 4C parser acceptance failed' }
+
+      - name: Verify mapping and the prepared solve workflow
+        shell: pwsh
+        run: |
+          python phase4c/test-integration.py
+          if ($LASTEXITCODE -ne 0) { throw 'Phase 4C mapping workflow failed' }
+      - name: Package allowlisted Windows files and record checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = (New-Item -ItemType Directory package).FullName
+          $fileMap = [ordered]@{
+            'dist/personal-solver.exe' = 'personal-solver.exe'
+            'LICENSE' = 'LICENSE.txt'
+            'phase4c/README.md' = 'README_TH.md'
+            'phase1/request.schema.json' = 'request.schema.json'
+            'phase4b/range-config.example.json' = 'range-config.example.json'
+            'phase4b/fixtures/synthetic-range.json' = 'synthetic-range.json'
+          }
+          foreach ($item in $fileMap.GetEnumerator()) {
+            Copy-Item -LiteralPath $item.Key -Destination (Join-Path $package $item.Value)
+          }
+          python -B phase4c/export-schema.py dist/personal-solver.exe | Set-Content -Encoding utf8NoBOM (Join-Path $package 'mcp-tools.json')
+          if ($LASTEXITCODE -ne 0) { throw 'MCP schema export failed' }
+          $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $package 'personal-solver.exe')).Hash.ToLowerInvariant()
+          "$exeHash  personal-solver.exe" | Set-Content -Encoding ascii (Join-Path $package 'SHA256.txt')
+          @(
+            'Personal Solver Phase 4C candidate'
+            "Source commit $env:GITHUB_SHA"
+            'Engine commit 9d1509fe5077d019825f833eed04b16d342dfda1'
+            'Rust 1.85.1, x86_64-pc-windows-msvc, Sandy Bridge, static CRT'
+            "Executable SHA-256 $exeHash"
+            'Legacy, Phase 4A/4B, provenance and synthetic Phase 4C tests passed'
+          ) | Set-Content -Encoding ascii (Join-Path $package 'BUILD.txt')
+          $names = @($fileMap.Values) + @('SHA256.txt','BUILD.txt','mcp-tools.json')
+          $actual = @(Get-ChildItem -LiteralPath $package -Name)
+          if (Compare-Object ($names | Sort-Object) ($actual | Sort-Object)) { throw 'Unexpected packaging entries' }
+          $zip = 'dist/PersonalSolver-Phase4C-Windows-x64.zip'
+          Compress-Archive -LiteralPath ($names | ForEach-Object { Join-Path $package $_ }) -DestinationPath $zip
+          $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          @(
+            "$zipHash  PersonalSolver-Phase4C-Windows-x64.zip"
+            "$exeHash  personal-solver.exe"
+          ) | Set-Content -Encoding ascii dist/SHA256-Phase4C.txt
+          Get-Content -LiteralPath (Join-Path $package 'BUILD.txt'),dist/SHA256-Phase4C.txt | Add-Content $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PersonalSolver-Phase4C-Windows-x64
+          path: |
+            dist/PersonalSolver-Phase4C-Windows-x64.zip
+            dist/SHA256-Phase4C.txt
+          if-no-files-found: error
+          retention-days: 14

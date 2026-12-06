@@ -195,6 +195,7 @@ struct Settlement {
     awards: BTreeMap<usize, Money>,
     reported: Summary,
     cashouts: Vec<Value>,
+    external_payouts: Vec<Value>,
     runouts: BTreeMap<u8, Vec<String>>,
     runout_awards: BTreeMap<u8, BTreeMap<usize, Money>>,
     shared_prefix: Option<Vec<String>>,
@@ -304,7 +305,12 @@ impl Hand {
         } else if let Some(rest) = line.strip_prefix("Board ") {
             let (board, tail) = cards(rest)?;
             if !tail.is_empty()
-                || board != self.ledger.board
+                || (board != self.ledger.board
+                    && !self
+                        .settlement
+                        .runouts
+                        .values()
+                        .any(|runout| *runout == board))
                 || self.settlement.reported.board.is_some()
             {
                 return Err(invalid());
@@ -460,7 +466,49 @@ impl Hand {
         Ok(())
     }
 
+    fn settlement_event(&mut self, line: &str, number: usize) -> Fallible<bool> {
+        let line = line
+            .split_once(": ")
+            .filter(|(id, _)| self.ledger.players.iter().any(|p| p.id == *id))
+            .map_or(line, |(_, details)| details);
+        let lower = line.to_ascii_lowercase();
+        let kind = if lower.contains("ev cashout")
+            || lower.contains("ev cash out")
+            || lower.contains("cashes out")
+        {
+            "ev_cashout"
+        } else if lower.contains("jackpot payout") {
+            "jackpot_payout"
+        } else if lower.contains("bingo payout") {
+            "bingo_payout"
+        } else if lower.contains("fortune payout") {
+            "fortune_payout"
+        } else {
+            return Ok(false);
+        };
+        let amounts: Vec<_> = line
+            .split_whitespace()
+            .map(|word| word.trim_matches(['(', ')', ',', ';']))
+            .filter(|word| word.starts_with('$'))
+            .map(money)
+            .collect::<Fallible<_>>()?;
+        self.unverified_money = true;
+        let event = json!({"kind":kind,"line":number,"reported_amounts_cents":amounts});
+        if kind == "ev_cashout" {
+            self.warnings.insert("EV_CASHOUT_PRESENT");
+            self.reasons.insert("EV_CASHOUT_UNSUPPORTED");
+            self.settlement.cashouts.push(event);
+        } else {
+            self.reasons.insert("EXTERNAL_PAYOUT_UNVERIFIED");
+            self.settlement.external_payouts.push(event);
+        }
+        Ok(true)
+    }
+
     fn line(&mut self, line: &str, number: usize) -> Fallible<()> {
+        if self.settlement_event(line, number)? {
+            return Ok(());
+        }
         if self.summary {
             return self.read_summary(line, number);
         }
@@ -519,24 +567,6 @@ impl Hand {
             return Ok(());
         }
         let lower = line.to_ascii_lowercase();
-        if lower.contains("ev cashout")
-            || lower.contains("ev cash out")
-            || lower.contains("cashes out")
-        {
-            self.warnings.insert("EV_CASHOUT_PRESENT");
-            self.reasons.insert("EV_CASHOUT_UNSUPPORTED");
-            self.unverified_money = true;
-            let amounts: Vec<_> = line
-                .split_whitespace()
-                .map(|word| word.trim_matches(['(', ')', ',', ';']))
-                .filter(|word| word.starts_with('$'))
-                .map(money)
-                .collect::<Fallible<_>>()?;
-            self.settlement
-                .cashouts
-                .push(json!({"line":number, "reported_amounts_cents":amounts}));
-            return Ok(());
-        }
         if lower.contains("run it twice") || lower.contains("ran it twice") {
             self.mark_runouts();
             if line.contains('$') {

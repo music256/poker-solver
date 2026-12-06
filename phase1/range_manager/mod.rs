@@ -440,11 +440,9 @@ pub(super) fn check_chart_paths(args: &Value) -> RangeResult<(String, String, u3
     let chart = Installation::discover()?.load(&request.range_set)?;
     let (_, mask) = normalize_board(&request.board)?;
     let classes = combos_by_class();
-    for (position, path) in [
-        (&request.oop_position, &request.oop_path),
-        (&request.ip_position, &request.ip_path),
-    ] {
-        validate_path(&chart, position, path)?;
+    validate_path(&chart, &request.oop_position, &request.oop_path)?;
+    validate_path(&chart, &request.ip_position, &request.ip_path)?;
+    for path in [&request.oop_path, &request.ip_path] {
         let compatible = classes.iter().any(|(class, combos)| {
             path.iter().all(|step| chart.frequency(&step.spot, class, step.action) > 0.)
                 && combos.iter().any(|&(hi, lo)| !blocked(hi, lo, mask))
