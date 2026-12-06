@@ -525,6 +525,91 @@ pub(super) fn prepare(args: &Value) -> RangeResult<Value> {
 
 pub(super) const PROVENANCE_FIELD: &str = "prepared_range_provenance";
 
+// Phase 4B already wrote the snapshot in the checksummed solution input, as
+// part of the same atomic publication as the solution. Keep its identity and
+// use that historical record even if the chart or prepared cache disappears.
+pub(super) fn solution_provenance(input: &Value) -> crate::R<Value> {
+    let classification = &input["range_source"];
+    let Some(snapshot) = input.get(PROVENANCE_FIELD) else {
+        return Ok(match classification.as_str() {
+            Some("benchmark" | "reference_solver" | "assumed" | "manual") => {
+                json!({"status":"manual", "range_source":classification})
+            }
+            _ => json!({"status":"legacy_unavailable", "range_source":classification}),
+        });
+    };
+    let corrupt = || crate::fail("CACHE_CORRUPTED: prepared provenance");
+    let valid_id = |value: &Value| value.as_str().is_some_and(|id| crate::valid_id(id).is_ok());
+    let id = &snapshot["prepared_range_id"];
+    if classification != "prepared" || !valid_id(id) || id != &input["prepared_range_id"] {
+        return Err(corrupt());
+    }
+    let required = [
+        "schema_version", "calculation_method", "source", "canonical_input", "override_audit",
+    ];
+    let missing: Vec<_> = required.into_iter().filter(|key| snapshot.get(*key).is_none()).collect();
+    if !missing.is_empty() {
+        return Ok(json!({"status":"legacy_unavailable", "range_source":classification,
+            "prepared_range_id":id, "missing_fields":missing}));
+    }
+    let source: SourceIdentity = serde_json::from_value(snapshot["source"].clone())
+        .map_err(|_| corrupt())?;
+    let canonical = &snapshot["canonical_input"];
+    let path = |side: &str| -> crate::R<Vec<Step>> {
+        let steps: Vec<Step> = serde_json::from_value(canonical[side].clone()).map_err(|_| corrupt())?;
+        if steps.is_empty() || steps.iter().any(|step| step.spot.trim().is_empty()) {
+            return Err(corrupt());
+        }
+        Ok(steps)
+    };
+    let oop_path = path("oop_path")?;
+    let ip_path = path("ip_path")?;
+    let mut audit = snapshot["override_audit"].clone();
+    let enabled = audit["enabled"].as_bool().ok_or_else(corrupt)?;
+    if snapshot["schema_version"] != SCHEMA_VERSION || snapshot["calculation_method"] != METHOD
+        || !valid_id(&snapshot["source"]["sha256"]) || !valid_id(&snapshot["source"]["semantic_sha256"])
+        || source.range_set.is_empty() || source.version.is_empty()
+        || canonical["oop_position"].as_str().is_none() || canonical["ip_position"].as_str().is_none()
+        || canonical["oop_position"] == canonical["ip_position"] || canonical["board"] != input["board"]
+    {
+        return Err(corrupt());
+    }
+    let override_kind = if !enabled {
+        if audit != json!({"enabled":false}) {
+            return Err(corrupt());
+        }
+        "normal"
+    } else {
+        if audit["mode"] != "replace_final_weight"
+            || !audit["reason"].as_str().is_some_and(|reason| !reason.trim().is_empty())
+        {
+            return Err(corrupt());
+        }
+        let mut count = 0;
+        let mut changed = false;
+        for side in ["oop", "ip"] {
+            for weight in audit[side]["hand_weights"].as_object().ok_or_else(corrupt)?.values() {
+                let before = weight["before"].as_f64().filter(|w| (0.0..=1.0).contains(w)).ok_or_else(corrupt)?;
+                let after = weight["after"].as_f64().filter(|w| (0.0..=1.0).contains(w)).ok_or_else(corrupt)?;
+                count += 1;
+                changed |= before != after;
+            }
+        }
+        if count == 0 {
+            return Err(corrupt());
+        }
+        audit["authorization"] = json!("reported_by_client");
+        if changed { "explicit_override" } else { "no_op_override" }
+    };
+    Ok(json!({
+        "status":"verified", "range_source":classification, "prepared_range_id":id,
+        "range_set":source.range_set, "source_version":source.version, "source_sha256":source.sha256,
+        "calculation_method":METHOD, "oop_position":canonical["oop_position"],
+        "ip_position":canonical["ip_position"], "oop_path":oop_path, "ip_path":ip_path,
+        "override_enabled":enabled, "override_kind":override_kind, "override_audit":audit
+    }))
+}
+
 pub(super) fn solve_input(args: &Value) -> RangeResult<Value> {
     if args.get(PROVENANCE_FIELD).is_some() {
         return Err(error("INVALID_INPUT", "Prepared range provenance is assigned by the server"));

@@ -1,0 +1,84 @@
+name: Phase 4C Windows build and synthetic acceptance
+
+on:
+  push:
+    branches: [phase4c-hand-history]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      RUSTFLAGS: '-C target-cpu=sandybridge -C target-feature=+crt-static'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch and prepare pinned engine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git clone https://github.com/b-inary/postflop-solver.git engine
+          if ($LASTEXITCODE -ne 0) { throw 'Engine clone failed' }
+          git -C engine checkout --detach 9d1509fe5077d019825f833eed04b16d342dfda1
+          if ($LASTEXITCODE -ne 0) { throw 'Engine checkout failed' }
+          @'
+          impl PostFlopGame {
+              pub fn benchmark_node_count(&self) -> usize { self.node_arena.len() }
+          }
+          '@ | Add-Content -Encoding ascii engine/src/game/mod.rs
+          Copy-Item phase1/personal-solver.rs engine/examples/
+          Copy-Item phase1/range_manager -Recurse engine/examples/
+          git show e3559b86fb484df2b616b60fd04666b056d361f1:phase1/personal-solver.rs | Set-Content -Encoding utf8NoBOM engine/examples/phase1-legacy.rs
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy source lookup failed' }
+          $toml = Get-Content engine/Cargo.toml -Raw
+          $toml = $toml.Replace('version = "2.0.0-rc.3"', 'version = "=2.0.0-rc.3"')
+          $extra = @'
+          [dependencies]
+          bincode_derive = "=2.0.0-rc.3"
+          serde = { version = "=1.0.229", features = ["derive"] }
+          serde_json = { version = "=1.0.140", features = ["float_roundtrip"] }
+          sha2 = "=0.10.8"
+          windows-sys = { version = "=0.59.0", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_ProcessStatus"] }
+          '@
+          Set-Content -Encoding ascii engine/Cargo.toml ($toml.Replace('[dependencies]', $extra))
+      - name: Build Windows x64 for Sandy Bridge
+        shell: pwsh
+        working-directory: engine
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust install failed' }
+          rustup target add x86_64-pc-windows-msvc --toolchain 1.85.1
+          if ($LASTEXITCODE -ne 0) { throw 'Target install failed' }
+          cargo +1.85.1 build --release --target x86_64-pc-windows-msvc --no-default-features --features bincode,rayon --example personal-solver --example phase1-legacy
+          if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
+      - name: Run legacy CLI and prepare original-format cache
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item engine/target/x86_64-pc-windows-msvc/release/examples/phase1-legacy.exe dist/personal-solver.exe
+          & phase1/test-ci.ps1
+          Copy-Item engine/target/x86_64-pc-windows-msvc/release/examples/personal-solver.exe dist/personal-solver.exe -Force
+      - name: Verify legacy MCP, cache compatibility and Phase 4A
+        shell: pwsh
+        run: |
+          python phase2/test-mcp.py
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy MCP integration failed' }
+          python phase4a/test-flop.py
+          if ($LASTEXITCODE -ne 0) { throw 'Phase 4A MCP integration failed' }
+          $env:GITHUB_RUN_ATTEMPT += '-phase4c'
+          & phase1/test-ci.ps1
+      - name: Verify Phase 4B with synthetic charts
+        shell: pwsh
+        run: |
+          python phase4b/test-synthetic.py
+          if ($LASTEXITCODE -ne 0) { throw 'Phase 4B synthetic acceptance failed' }
+      - name: Check persisted provenance and converged cache reuse
+        shell: pwsh
+        run: |
+          python phase4b/test-provenance.py
+          if ($LASTEXITCODE -ne 0) { throw 'Phase 4C provenance acceptance failed' }

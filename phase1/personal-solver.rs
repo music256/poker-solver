@@ -17,6 +17,9 @@ fn err(e:impl std::fmt::Display)->String{e.to_string()}
 fn read(p:&Path)->R<Value>{let f=fs::File::open(p).map_err(err)?;if f.metadata().map_err(err)?.len()>16*MIB{return Err(fail("INVALID_INPUT: JSON too large"));}serde_json::from_reader(f).map_err(err)}
 fn write(p:&Path,v:&Value)->R<()>{let mut f=fs::File::create(p).map_err(err)?;serde_json::to_writer_pretty(&mut f,v).map_err(err)?;f.sync_all().map_err(err)}
 fn digest(v:&Value)->R<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(v).map_err(err)?)))}
+fn solve_input_hash(input: &Value) -> R<String> {
+    digest(&json!({"engine_commit": ENGINE, "format": "phase1-native-v1", "input": input}))
+}
 fn filehash(p:&Path)->R<String>{let mut f=fs::File::open(p).map_err(err)?;let mut h=Sha256::new();let mut b=[0;65536];loop{let n=f.read(&mut b).map_err(err)?;if n==0{break}h.update(&b[..n]);}Ok(format!("{:x}",h.finalize()))}
 fn text(v:&Value)->R<&str>{v.as_str().ok_or_else(||fail("INVALID_INPUT: expected string"))}
 fn number(v:&Value,min:f64,max:f64)->R<f64>{v.as_f64().filter(|x|x.is_finite()&&*x>=min&&*x<=max).ok_or_else(||fail("INVALID_INPUT: numeric bounds"))}
@@ -70,6 +73,24 @@ fn resolve(v:&Value)->R<(Value,CardConfig,TreeConfig,u32,f64,f32,Option<bool>)>{
 fn valid_id(id:&str)->R<()>{if id.len()==64&&id.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()){Ok(())}else{Err(fail("INVALID_INPUT: solution_id"))}}
 fn total_size(p:&Path)->R<u64>{let mut n=0u64;for e in fs::read_dir(p).map_err(err)?{let e=e.map_err(err)?;let t=e.file_type().map_err(err)?;if t.is_dir(){n=n.saturating_add(total_size(&e.path())?)}else if t.is_file(){n=n.saturating_add(e.metadata().map_err(err)?.len())}}Ok(n)}
 fn verify(p:&Path,id:&str)->R<Value>{let m=read(&p.join("meta.json"))?;if m["solution_id"]!=id||m["engine_commit"]!=ENGINE||m["schema_version"]!="1.0"{return Err(fail("CACHE_CORRUPTED: identity"))}for name in ["input.json","summary.json","solution.bin","tree.json"]{if m["checksums"][name]!=filehash(&p.join(name))?{return Err(fail("CACHE_CORRUPTED: checksum"))}}Ok(read(&p.join("summary.json"))?)}
+fn read_solution(p: &Path, id: &str) -> R<(Value, Value, Value)> {
+    let summary = verify(p, id)?;
+    let input = read(&p.join("input.json"))?;
+    let provenance = range_manager::solution_provenance(&input)?;
+    if provenance["status"] == "verified"
+        && (summary["input_hash"] != solve_input_hash(&input)?
+            || summary["solution_id"] != id
+            || summary["prepared_range_id"] != provenance["prepared_range_id"])
+    {
+        return Err(fail("CACHE_CORRUPTED: provenance identity"));
+    }
+    Ok((summary, input, provenance))
+}
+fn inspect_solution(p: &Path, id: &str) -> R<Value> {
+    let (mut summary, _, provenance) = read_solution(p, id)?;
+    summary["range_provenance"] = provenance;
+    Ok(summary)
+}
 fn dump(tree:&mut ActionTree,path:&mut Vec<String>,rows:&mut Vec<Value>)->R<()>{if tree.is_terminal_node(){return Ok(())}let actions=tree.available_actions().to_vec();rows.push(json!({"path":path,"chance_before":tree.is_chance_node(),"actions":actions.iter().map(|a|format!("{a:?}")).collect::<Vec<_>>()}));for a in actions{tree.play(a)?;path.push(format!("{a:?}"));dump(tree,path,rows)?;path.pop();tree.undo()?;}Ok(())}
 const RAM_BUFFER:u64=32*MIB;
 fn check_ram(stage:&str, additional:u64, budget:u64, commit:u64) -> R<()> {
@@ -104,7 +125,7 @@ fn cached_converged(cache:&Path,id:&str)->R<Option<Value>> {
 }
 fn solve(v:&Value,budget:u64,job_id:&str)->R<Value>{
  let (input,cards,config,max,limit,target,requested)=resolve(v)?;
- let input_hash=digest(&json!({"engine_commit":ENGINE,"format":"phase1-native-v1","input":input}))?;let cache=root()?;let dest=cache.join(&input_hash);
+ let input_hash=solve_input_hash(&input)?;let cache=root()?;let dest=cache.join(&input_hash);
  let mut converged_id=input_hash.clone();
  if dest.exists() {
   let mut result=verify(&dest,&input_hash)?;
@@ -210,7 +231,8 @@ fn solve(v:&Value,budget:u64,job_id:&str)->R<Value>{
 }
 fn token(a:&Action)->String{format!("{a:?}")}
 fn query(v:&Value,budget:u64)->R<Value>{
- let id=text(&v["solution_id"])?;valid_id(id)?;let p=root()?.join(id);let summary=verify(&p,id)?;let input=read(&p.join("input.json"))?;
+ let id=text(&v["solution_id"])?;valid_id(id)?;let p=root()?.join(id);
+ let (summary, input, provenance) = read_solution(&p, id)?;
  let (mut g,memo):(PostFlopGame,String)=load_data_from_file(p.join("solution.bin"),Some(budget.saturating_sub(32*MIB)))?;if memo!=id{return Err(fail("CACHE_CORRUPTED: memo"))}
  if let Some(nodes)=v["nodes"].as_array() {
   if nodes.is_empty() || nodes.len()>8 || v.get("node_path").is_some() {
@@ -224,9 +246,11 @@ fn query(v:&Value,budget:u64)->R<Value>{
    g.back_to_root();
    results.push(query_node(&mut g,node,id,&summary,&input,32)?);
   }
-  return Ok(json!({"solution_id":id,"nodes":results}));
+  return Ok(json!({"solution_id":id,"range_provenance":provenance,"nodes":results}));
  }
- query_node(&mut g,v,id,&summary,&input,200)
+ let mut result = query_node(&mut g,v,id,&summary,&input,200)?;
+ result["range_provenance"] = provenance;
+ Ok(result)
 }
 fn query_node(g:&mut PostFlopGame,v:&Value,id:&str,summary:&Value,input:&Value,max_rows:u64)->R<Value>{
  let path=v["node_path"].as_array().ok_or("INVALID_INPUT: node_path")?;if path.len()>128{return Err(fail("INVALID_INPUT: path length"))}
@@ -251,7 +275,7 @@ fn query_node(g:&mut PostFlopGame,v:&Value,id:&str,summary:&Value,input:&Value,m
  result["total_combos"]=json!(matched);
  result["combos"]=json!(rows);Ok(result)
 }
-fn manage(v:&Value)->R<Value>{let p=root()?;match text(&v["action"])?{"list"=>{let mut rows=Vec::new();for e in fs::read_dir(&p).map_err(err)?{let e=e.map_err(err)?;let id=e.file_name().to_string_lossy().to_string();if valid_id(&id).is_ok(){rows.push(json!({"solution_id":id,"summary":read(&e.path().join("summary.json")).ok()}))}}Ok(json!({"solutions":rows,"storage_bytes":total_size(&p)?,"quota_bytes":QUOTA}))},"inspect"=>{let id=text(&v["solution_id"])?;valid_id(id)?;verify(&p.join(id),id)},"delete"=>{let id=text(&v["solution_id"])?;valid_id(id)?;if v["confirm"]!=true{return Err(fail("INVALID_INPUT: confirm deletion"))}fs::remove_dir_all(p.join(id)).map_err(err)?;Ok(json!({"status":"DELETED","solution_id":id}))},"export"=>{let id=text(&v["solution_id"])?;valid_id(id)?;let from=p.join(id);verify(&from,id)?;let to=PathBuf::from(text(&v["destination"])?);fs::create_dir(&to).map_err(err)?;for n in ["meta.json","input.json","summary.json","solution.bin","tree.json"]{fs::copy(from.join(n),to.join(n)).map_err(err)?;}Ok(json!({"status":"EXPORTED","destination":to}))},_=>Err(fail("INVALID_INPUT: unsupported manage action"))}}
+fn manage(v:&Value)->R<Value>{let p=root()?;match text(&v["action"])?{"list"=>{let mut rows=Vec::new();for e in fs::read_dir(&p).map_err(err)?{let e=e.map_err(err)?;let id=e.file_name().to_string_lossy().to_string();if valid_id(&id).is_ok(){rows.push(json!({"solution_id":id,"summary":read(&e.path().join("summary.json")).ok()}))}}Ok(json!({"solutions":rows,"storage_bytes":total_size(&p)?,"quota_bytes":QUOTA}))},"inspect"=>{let id=text(&v["solution_id"])?;valid_id(id)?;inspect_solution(&p.join(id),id)},"delete"=>{let id=text(&v["solution_id"])?;valid_id(id)?;if v["confirm"]!=true{return Err(fail("INVALID_INPUT: confirm deletion"))}fs::remove_dir_all(p.join(id)).map_err(err)?;Ok(json!({"status":"DELETED","solution_id":id}))},"export"=>{let id=text(&v["solution_id"])?;valid_id(id)?;let from=p.join(id);verify(&from,id)?;let to=PathBuf::from(text(&v["destination"])?);fs::create_dir(&to).map_err(err)?;for n in ["meta.json","input.json","summary.json","solution.bin","tree.json"]{fs::copy(from.join(n),to.join(n)).map_err(err)?;}Ok(json!({"status":"EXPORTED","destination":to}))},_=>Err(fail("INVALID_INPUT: unsupported manage action"))}}
 fn worker(v:&Value,budget:u64)->R<Value>{rayon::ThreadPoolBuilder::new().num_threads(4).build_global().map_err(err)?;match text(&v["operation"])?{"solve_spot"=>solve(&v["input"],budget,text(&v["worker_job_id"])? ),"query_solution"=>query(&v["input"],budget),"manage_solutions"=>manage(&v["input"]),_=>Err(fail("INVALID_INPUT: operation"))}}
 fn output(r:R<Value>)->Value{match r{Ok(v)=>v,Err(e)=>json!({"status":"ERROR","error":e})}}
 struct Handle(windows_sys::Win32::Foundation::HANDLE);impl Drop for Handle{fn drop(&mut self){unsafe{CloseHandle(self.0);}}}
