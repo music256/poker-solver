@@ -2,7 +2,7 @@ name: Phase 4C Windows build and synthetic acceptance
 
 on:
   push:
-    branches: [phase4c-hand-history]
+    branches: [phase4c-hand-history, phase4d-validation]
   workflow_dispatch:
 
 permissions:

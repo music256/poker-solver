@@ -95,8 +95,16 @@ def check_preparation(mcp):
     assert result["statistics"]["oop"]["hand_classes"] == 4
     assert result["statistics"]["oop"]["physical_combos_before"] == 20
     assert result["statistics"]["oop"]["physical_combos_after"] == 14
-    close(result["statistics"]["oop"]["weighted_combos_before"], 12.8008)
-    close(result["statistics"]["oop"]["weighted_combos_after"], 7.6008)
+    for field, expected in (
+        ("weighted_combos_before", 12.8008),
+        ("weighted_combos_after", 7.6008),
+    ):
+        actual = result["statistics"]["oop"][field]
+        close(actual, expected)
+        close(actual + 2e-7, expected, tolerance=1e-6)
+        drifted = actual + 2e-6
+        assert math.isclose(drifted, expected, abs_tol=0.005)
+        assert not math.isclose(drifted, expected, rel_tol=0, abs_tol=1e-6), field
     close(result["statistics"]["ip"]["weighted_combos_after"], 9.0)
     assert {item["code"] for item in result["warnings"]} == {"STACK_DEPTH_APPROXIMATION", "COMBO_NOT_IN_RANGE"}
     observed = {item["combo"]: item["weight"] for item in result["inspected_combos"]["oop"]}

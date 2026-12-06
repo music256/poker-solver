@@ -123,6 +123,8 @@ def check_accounts(mcp):
     assert cashout["accounting_status"] == "UNVERIFIED"
     assert cashout["cashouts"][0]["reported_amounts_cents"] == [105]
     assert cashout["pot_reconciliation"]["computed_total"] == "3.05"
+    assert "EV_CASHOUT_UNSUPPORTED" in reasons(cashout)
+    assert not cashout["ready_to_prepare"] and cashout["prepare_spot_input"] is None
     external = BASE.replace("Board [3d Jc 5h 7s Td]", "Jackpot payout $5\nBoard [3d Jc 5h 7s Td]")
     result = parse(mcp, external)
     assert result["external_payouts"][0]["reported_amounts_cents"] == [500]
@@ -215,6 +217,7 @@ Second Board [3d Jc 5h 6s Ad]
     assert [run["board"][-2:] for run in result["runouts"]] == [["7s", "Td"], ["6s", "Ad"]]
     assert [run["pot_awards"][0]["award_cents"] for run in result["runouts"]] == [862, 863]
     assert "RIT_UNSUPPORTED" in reasons(result)
+    assert not result["ready_to_prepare"] and result["prepare_spot_input"] is None
 
     two_handed = "\n".join(line for line in BASE.splitlines() if not any(
         other in line for other in ("utg22", "hj33", "co44", "sb66")))
