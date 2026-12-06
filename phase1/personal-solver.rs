@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use postflop_solver::*;
+mod range_manager;
 use serde_json::{Value,json};
 use sha2::{Sha256,Digest};
 use std::{fs,io::{self,Read,Write,BufRead},path::{Path,PathBuf},process::{Command,Stdio},time::{Instant,Duration},os::windows::io::AsRawHandle,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
@@ -35,12 +36,20 @@ fn resolve(v:&Value)->R<(Value,CardConfig,TreeConfig,u32,f64,f32,Option<bool>)>{
  let river=state==BoardState::River;
  let a=v["board"].as_array().ok_or("INVALID_INPUT: board")?;if a.len()!=length{return Err(fail("INVALID_INPUT: board length"))}
  let mut board=Vec::new();let mut mask=0u64;for c in a{let id=card_from_str(text(c)?)?;if id>=52||mask&(1<<id)!=0{return Err(fail("INVALID_INPUT: duplicate card"))}mask|=1<<id;board.push(id);}
- let ranges=[weighted(text(&v["ranges"]["oop"])?)?,weighted(text(&v["ranges"]["ip"])?)?];let h0=ranges[0].get_hands_weights(mask).0;let h1=ranges[1].get_hands_weights(mask).0;
+ let prepared=v.get(range_manager::PROVENANCE_FIELD).is_some();
+ let parse_range = |key: &str| -> R<Range> {
+  let range = text(&v["ranges"][key])?;
+  if prepared { range.parse::<Range>() } else { weighted(range) }
+ };
+ let ranges=[parse_range("oop")?,parse_range("ip")?];let h0=ranges[0].get_hands_weights(mask).0;let h1=ranges[1].get_hands_weights(mask).0;
  if !h0.iter().any(|&(a,b)|h1.iter().any(|&(c,d)|a!=c&&a!=d&&b!=c&&b!=d)){return Err(fail("INVALID_INPUT: no compatible combos"))}
  let mut flop=[board[0],board[1],board[2]];flop.sort_unstable();let cards=CardConfig{range:ranges,flop,turn:board.get(3).copied().unwrap_or(NOT_DEALT),river:if river{board[4]}else{NOT_DEALT}};
  let pot=chips(&v["starting_pot_bb"],0.01)?;let stack=chips(&v["effective_stack_bb"],0.01)?;
  let rate=number(&v["rake"]["rate"],0.,1.)?;let cap=chips(&v["rake"]["cap_bb"],0.)?;
- let source=text(&v["range_source"])?;if !["benchmark","reference_solver","assumed","manual"].contains(&source){return Err(fail("INVALID_INPUT: range_source"))}
+ let source=text(&v["range_source"])?;
+ if (prepared && source!="prepared") || (!prepared && !["benchmark","reference_solver","assumed","manual"].contains(&source)){
+  return Err(fail("INVALID_INPUT: range_source"))
+ }
  let t=&v["tree"];let turn=if river{Default::default()}else{[pair(&t["turn"]["oop"])?,pair(&t["turn"]["ip"])?]};
  let flop_sizes=if state==BoardState::Flop {
   [pair(&t["flop"]["oop"])?,pair(&t["flop"]["ip"])?]
@@ -190,6 +199,9 @@ fn solve(v:&Value,budget:u64,job_id:&str)->R<Value>{
   summary[key]=value.clone();
  }
  summary["partial"]=json!(partial);
+ if let Some(provenance)=input.get(range_manager::PROVENANCE_FIELD) {
+  summary["prepared_range_id"]=provenance["prepared_range_id"].clone();
+ }
  fs::OpenOptions::new().write(true).open(tmp.join("solution.bin")).and_then(|file|file.sync_all()).map_err(err)?;
  write(&tmp.join("summary.json"),&summary)?;let mut checks=json!({});for name in ["input.json","summary.json","solution.bin","tree.json"]{checks[name]=json!(filehash(&tmp.join(name))?)}
  write(&tmp.join("meta.json"),&json!({"solution_id":id,"schema_version":"1.0","engine_commit":ENGINE,"checksums":checks,"created_unix_s":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?.as_secs()}))?;
@@ -304,7 +316,17 @@ let mut stdin=child.stdin.take().ok_or("worker stdin")?;let mut request=v.clone(
  if let Some(status)=child.try_wait().map_err(err)?{if !status.success(){return Err(fail("WORKER_CRASH: nonzero exit (possible memory limit)"))}return read(&report)}if cancel.is_some_and(|c|c.load(Ordering::Acquire))||unsafe{WaitForSingleObject(event.0,0)}==0{return Err(fail("CANCELLED"))}if t.elapsed()>Duration::from_secs_f64(limit){return Err(fail("TIME_LIMIT_REACHED: hard watchdog"))}if available()?<64*MIB{return Err(fail("MEMORY_PRESSURE"))}std::thread::sleep(Duration::from_millis(50));}
  })();if result.is_err(){let _=child.kill();let _=child.wait();}let _=fs::remove_file(report);let _=fs::remove_dir_all(p.join(format!(".pending-{pid}")));result
 }
-fn main(){let args:Vec<String>=std::env::args().collect();if args.get(1).map(String::as_str)==Some("--mcp"){if let Err(e)=mcp(){eprintln!("MCP transport: {e}");std::process::exit(1)}return;}let result=match args.get(1).map(String::as_str){Some("--worker")=>{let mut s=String::new();match io::stdin().take(16*MIB).read_to_string(&mut s){Ok(_)=>serde_json::from_str::<Value>(&s).map_err(err).and_then(|v|worker(&v,args.get(2).and_then(|s|s.parse().ok()).unwrap_or(0))),Err(e)=>Err(err(e))}},Some("--cli")=>args.get(2).ok_or_else(||fail("INVALID_INPUT: request path")).and_then(|p|read(Path::new(p))).and_then(|v|supervise(&v)),_=>Err(fail("usage: personal-solver --cli request.json"))};let v=output(result);println!("{}",serde_json::to_string_pretty(&v).unwrap());if v["status"]=="ERROR"&&args.get(1).map(String::as_str)!=Some("--worker"){std::process::exit(1)}}
+fn cli(path: &Path) -> R<Value> {
+ let mut request=read(path)?;
+ if request["operation"]=="solve_spot" {
+  request["input"]=match range_manager::solve_input(&request["input"]) {
+   Ok(input)=>input,
+   Err(error)=>return Ok(error.into_value()),
+  };
+ }
+ supervise(&request)
+}
+fn main(){let args:Vec<String>=std::env::args().collect();if args.get(1).map(String::as_str)==Some("--mcp"){if let Err(e)=mcp(){eprintln!("MCP transport: {e}");std::process::exit(1)}return;}let result=match args.get(1).map(String::as_str){Some("--worker")=>{let mut s=String::new();match io::stdin().take(16*MIB).read_to_string(&mut s){Ok(_)=>serde_json::from_str::<Value>(&s).map_err(err).and_then(|v|worker(&v,args.get(2).and_then(|s|s.parse().ok()).unwrap_or(0))),Err(e)=>Err(err(e))}},Some("--cli")=>args.get(2).ok_or_else(||fail("INVALID_INPUT: request path")).and_then(|p|cli(Path::new(p))),_=>Err(fail("usage: personal-solver --cli request.json"))};let v=output(result);println!("{}",serde_json::to_string_pretty(&v).unwrap());if v["status"]=="ERROR"&&args.get(1).map(String::as_str)!=Some("--worker"){std::process::exit(1)}}
 
 const MCP_VERSION:&str="0.3.0";
 struct McpJob {
@@ -346,11 +368,15 @@ impl McpJobState {
 fn tool_defs()->Value{
  let sizes=json!({"type":"object","required":["bet","raise"],"properties":{"bet":{"type":"array","items":{"type":"string"},"maxItems":8},"raise":{"type":"array","items":{"type":"string"},"maxItems":8}},"additionalProperties":false});
  let street=json!({"type":"object","required":["oop","ip"],"properties":{"oop":sizes,"ip":sizes,"donk":{"type":["array","null"],"items":{"type":"string"}}}});
- json!([
- {"name":"solve_spot","description":"Offline study only. Solve a heads-up NLHE flop/turn/river spot using explicit weighted conditional ranges, BB and bet tree. Starts an asynchronous local job. Poll manage_solutions job_status with job_id; never invent strategy. Cache reused if exact input matches.","inputSchema":{"type":"object","required":["schema_version","street","board","starting_pot_bb","effective_stack_bb","ranges","range_source","rake","tree","settings"],"properties":{"schema_version":{"const":"1.0","type":"string"},"street":{"enum":["flop","turn","river"],"type":"string"},"board":{"type":"array","minItems":3,"maxItems":5,"uniqueItems":true,"items":{"type":"string","pattern":"^[2-9TJQKA][cdhs]$"}},"starting_pot_bb":{"type":"number","exclusiveMinimum":0},"effective_stack_bb":{"type":"number","exclusiveMinimum":0},"ranges":{"type":"object","required":["oop","ip"],"properties":{"oop":{"type":"string"},"ip":{"type":"string"}}},"range_source":{"type":"string","enum":["benchmark","reference_solver","assumed","manual"]},"rake":{"type":"object","required":["rate","cap_bb"],"properties":{"rate":{"type":"number","minimum":0,"maximum":1},"cap_bb":{"type":"number","minimum":0}}},"tree":{"type":"object","required":["river","add_allin_threshold","force_allin_threshold","merging_threshold"],"properties":{"flop":street,"turn":street,"river":street,"add_allin_threshold":{"type":"number","minimum":0},"force_allin_threshold":{"type":"number","minimum":0},"merging_threshold":{"type":"number","minimum":0}}},"settings":{"type":"object","required":["compression","target_pct_pot","max_iterations","time_limit_s"],"properties":{"compression":{"anyOf":[{"type":"boolean"},{"const":"auto"}]},"target_pct_pot":{"type":"number","exclusiveMinimum":0},"max_iterations":{"type":"integer","minimum":1,"maximum":100000},"time_limit_s":{"type":"number","minimum":0.001,"maximum":3600}}}}}},
+ let mut tools=json!([
+ {"name":"solve_spot","description":"Offline study only. Solve a heads-up NLHE flop/turn/river spot using a local prepared_range_id or manual weighted ranges, BB and bet tree. Starts an asynchronous local job. Poll manage_solutions job_status with job_id; never invent strategy. Cache reused if exact input matches.","inputSchema":{"type":"object","required":["schema_version","street","board","starting_pot_bb","effective_stack_bb","rake","tree","settings"],"oneOf":[{"required":["ranges","range_source"],"not":{"required":["prepared_range_id"]}},{"required":["prepared_range_id"],"not":{"anyOf":[{"required":["ranges"]},{"required":["range_source"]}]}}],"properties":{"schema_version":{"const":"1.0","type":"string"},"street":{"enum":["flop","turn","river"],"type":"string"},"board":{"type":"array","minItems":3,"maxItems":5,"uniqueItems":true,"items":{"type":"string","pattern":"^[2-9TJQKA][cdhs]$"}},"starting_pot_bb":{"type":"number","exclusiveMinimum":0},"effective_stack_bb":{"type":"number","exclusiveMinimum":0},"prepared_range_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"ranges":{"type":"object","required":["oop","ip"],"properties":{"oop":{"type":"string"},"ip":{"type":"string"}}},"range_source":{"type":"string","enum":["benchmark","reference_solver","assumed","manual"]},"rake":{"type":"object","required":["rate","cap_bb"],"properties":{"rate":{"type":"number","minimum":0,"maximum":1},"cap_bb":{"type":"number","minimum":0}}},"tree":{"type":"object","required":["river","add_allin_threshold","force_allin_threshold","merging_threshold"],"properties":{"flop":street,"turn":street,"river":street,"add_allin_threshold":{"type":"number","minimum":0},"force_allin_threshold":{"type":"number","minimum":0},"merging_threshold":{"type":"number","minimum":0}}},"settings":{"type":"object","required":["compression","target_pct_pot","max_iterations","time_limit_s"],"properties":{"compression":{"anyOf":[{"type":"boolean"},{"const":"auto"}]},"target_pct_pot":{"type":"number","exclusiveMinimum":0},"max_iterations":{"type":"integer","minimum":1,"maximum":100000},"time_limit_s":{"type":"number","minimum":0.001,"maximum":3600}}}}}},
  {"name":"query_solution","description":"Read an existing native solution without solving again. Root node_path=[]; follow exact available_actions; turn check-check river example [\"Check\",\"Check\",\"river:Ah\"]. Action sizes are engine chips (100=1bb); EV BB fold-zero; frequencies and equity 0..1. Batch via nodes or single node_path. Optional combo filter (e.g. AQs or AhQh), pagination.","inputSchema":{"type":"object","required":["solution_id"],"oneOf":[{"required":["node_path"]},{"required":["nodes"]}],"properties":{"nodes":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","required":["node_path"],"properties":{"node_path":{"type":"array","items":{"type":"string"},"maxItems":128},"combo":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":32}}}},"solution_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"node_path":{"type":"array","items":{"type":"string"},"maxItems":128},"combo":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}}}},
  {"name":"manage_solutions","description":"List/inspect cached solutions; job_status polls asynchronous solve/query and job_stop finalizes a solve and job_cancel discards active work by job_id. status/cancel refer to shared CLI worker. Export to a new directory or delete only with explicit user authorization and confirm=true.","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["list","inspect","export","delete","status","cancel","stop","job_status","job_cancel","job_stop"]},"solution_id":{"type":"string"},"destination":{"type":"string"},"confirm":{"type":"boolean"},"job_id":{"type":"string"}}}}
- ])
+ ]);
+ tools.as_array_mut().expect("MCP tools array").extend(
+  range_manager::tool_definitions().as_array().expect("range tools array").iter().cloned()
+ );
+ tools
 }
 fn launch_job(jobs:&mut Vec<McpJob>,operation:&str,args:&Value)->R<Value>{
  if jobs.iter().any(|j|j.state.running()){return Err(fail("BUSY: active MCP job; poll manage_solutions"))}
@@ -375,7 +401,16 @@ fn launch_job(jobs:&mut Vec<McpJob>,operation:&str,args:&Value)->R<Value>{
 fn mcp_call(jobs:&mut Vec<McpJob>,name:&str,args:&Value)->R<Value>{
  if !args.is_object(){return Err(fail("INVALID_INPUT: arguments must be object"))}
  match name{
- "solve_spot"=>{resolve(args)?;launch_job(jobs,name,args)},
+ "list_ranges"=>Ok(range_manager::list(args).unwrap_or_else(range_manager::RangeError::into_value)),
+ "prepare_spot"=>Ok(range_manager::prepare(args).unwrap_or_else(range_manager::RangeError::into_value)),
+ "solve_spot"=>{
+  let input=match range_manager::solve_input(args) {
+   Ok(input)=>input,
+   Err(error)=>return Ok(error.into_value()),
+  };
+  resolve(&input)?;
+  launch_job(jobs,name,&input)
+ },
  "query_solution"=>{valid_id(text(&args["solution_id"])?)?;if !args["node_path"].is_array()&&!args["nodes"].is_array(){return Err(fail("INVALID_INPUT: node_path"))} // async loading avoids protocol timeout on large binary
  launch_job(jobs,name,args)},
  "manage_solutions"=>{let a=text(&args["action"])?;match a{
@@ -402,11 +437,11 @@ fn mcp()->R<()>{
  if !v.is_object()||v["jsonrpc"]!="2.0"||!v["method"].is_string(){rpc_write(&mut out,&rpc_error(v["id"].clone(),-32600,"Invalid Request"))?;continue}
  let method=v["method"].as_str().unwrap();let id=v["id"].clone();let params=&v["params"];if v.get("id").is_none(){if method=="notifications/initialized"{initialized=true;}continue}
  let response=match method{
- "initialize"=>{let requested=params["protocolVersion"].as_str().unwrap_or("");let version=if ["2024-11-05","2025-03-26","2025-06-18","2025-11-25"].contains(&requested){requested}else{"2025-11-25"};rpc_result(id,json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"personal-solver","version":MCP_VERSION},"instructions":"Local offline poker study only. solve_spot and query_solution return job_id; poll manage_solutions job_status until completed. Never fabricate output; no real-time play assistance."}))},
+ "initialize"=>{let requested=params["protocolVersion"].as_str().unwrap_or("");let version=if ["2024-11-05","2025-03-26","2025-06-18","2025-11-25"].contains(&requested){requested}else{"2025-11-25"};rpc_result(id,json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"personal-solver","version":MCP_VERSION},"instructions":"Local offline poker study only. solve_spot and query_solution return job_id; poll manage_solutions job_status until completed. Use list_ranges and prepare_spot for local charts. Never fabricate output; no real-time play assistance."}))},
  "ping"=>rpc_result(id,json!({})),
  _ if !initialized=>rpc_error(id,-32002,"Server not initialized"),
  "tools/list"=>rpc_result(id,json!({"tools":tool_defs()})),
- "tools/call"=>{let name=params["name"].as_str().unwrap_or("");if !["solve_spot","query_solution","manage_solutions"].contains(&name){rpc_error(id,-32602,"Unknown tool")}else{let empty=json!({});let a=params.get("arguments").unwrap_or(&empty);let result=output(mcp_call(&mut jobs,name,a));let is_error=result["status"]=="ERROR"||result["status"]=="CANCELLED";rpc_result(id,json!({"content":[{"type":"text","text":serde_json::to_string(&result).map_err(err)?}],"isError":is_error}))}},
+ "tools/call"=>{let name=params["name"].as_str().unwrap_or("");if !["solve_spot","query_solution","manage_solutions","list_ranges","prepare_spot"].contains(&name){rpc_error(id,-32602,"Unknown tool")}else{let empty=json!({});let a=params.get("arguments").unwrap_or(&empty);let result=output(mcp_call(&mut jobs,name,a));let is_error=result["status"]=="ERROR"||result["status"]=="CANCELLED";rpc_result(id,json!({"content":[{"type":"text","text":serde_json::to_string(&result).map_err(err)?}],"isError":is_error}))}},
  _=>rpc_error(id,-32601,"Method not found")};
  rpc_write(&mut out,&response)?;
  }Ok(())})();

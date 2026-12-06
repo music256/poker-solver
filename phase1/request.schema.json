@@ -36,13 +36,19 @@
               "board",
               "starting_pot_bb",
               "effective_stack_bb",
-              "ranges",
-              "range_source",
               "rake",
               "tree",
               "settings"
             ],
+            "oneOf": [
+              {"required": ["ranges", "range_source"], "not": {"required": ["prepared_range_id"]}},
+              {"required": ["prepared_range_id"], "not": {"anyOf": [{"required": ["ranges"]}, {"required": ["range_source"]}]}}
+            ],
             "properties": {
+              "prepared_range_id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
               "schema_version": {
                 "const": "1.0"
               },

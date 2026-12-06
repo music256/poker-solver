@@ -1,0 +1,38 @@
+{
+  "version": "synthetic-test-1",
+  "date": "2000-01-01",
+  "source": "Hand-authored synthetic fixture for public CI",
+  "meta": {},
+  "legend": {},
+  "spots": {
+    "BB synthetic opener": {
+      "AA": {"r": 100},
+      "KQs": {"r": 50, "f": 50},
+      "65s": {"r": 2, "f": 98},
+      "22": {"r": 100}
+    },
+    "BB synthetic response": {
+      "AA": {"c": 100},
+      "KQs": {"c": 40, "f": 60},
+      "65s": {"c": 1, "f": 99},
+      "22": {"c": 100}
+    },
+    "BB synthetic continuation": {
+      "AA": {"r": 100},
+      "KQs": {"r": 25, "f": 75},
+      "65s": {"r": 100},
+      "22": {"r": 100}
+    },
+    "BB synthetic jam": {
+      "AA": {"j": 100},
+      "KQs": {"r": 100}
+    },
+    "BB synthetic all fold": {
+      "AA": {"f": 100}
+    },
+    "BTN synthetic opener": {
+      "JJ": {"r": 100},
+      "T9o": {"r": 25, "f": 75}
+    }
+  }
+}

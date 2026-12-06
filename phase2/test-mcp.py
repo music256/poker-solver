@@ -48,7 +48,7 @@ try:
     send("notifications/initialized",notify=True)
     assert send("ping")=={}
     tools=send("tools/list")["tools"]
-    assert {t["name"] for t in tools}=={"solve_spot","query_solution","manage_solutions"}
+    assert {t["name"] for t in tools}=={"solve_spot","query_solution","manage_solutions","list_ranges","prepare_spot"}
     listing=call("manage_solutions",{"action":"list"})
     turn="10d1b52e3deb48e153feff64327461347f79557985e568ece553d4229003823d"
     river="987e32206a8e763268b54fdbd8512ba420358396a85c2ac160ea0f7d1b905fd7"
@@ -88,7 +88,7 @@ try:
     assert send("ping")=={}
     bad=call("query_solution",{"solution_id":"bad","node_path":[]},allow_error=True)
     assert bad["status"]=="ERROR"
-    print("MCP PASS: 3 tools, phase1 cache IDs, turn root and Ah river, strategy/EV/equity, async cache hit/new solve, cancellation, protocol-only stdout")
+    print("MCP PASS: 5 tools, phase1 cache IDs, turn root and Ah river, strategy/EV/equity, async cache hit/new solve, cancellation, protocol-only stdout")
 finally:
     p.stdin.close()
     try: p.wait(timeout=15)

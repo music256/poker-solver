@@ -1,0 +1,13 @@
+/engine/
+/dist/
+/package/
+/target/
+**/__pycache__/
+**/ranges/
+**/range-config.json
+**/n8_rc_*.json
+**/local-data*/
+**/local-only/
+**/prepared-ranges-v1/
+**/PersonalSolver/cache/
+**/corrected-f01.5*.json

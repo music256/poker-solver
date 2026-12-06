@@ -1,0 +1,7 @@
+{
+  "schema_version": "1.0",
+  "range_sets": {
+    "100bb": {"nominal_stack_bb": 100, "file": "n8_rc_100bb_v1.0.json"},
+    "200bb": {"nominal_stack_bb": 200, "file": "n8_rc_200bb_v1.1.json"}
+  }
+}
