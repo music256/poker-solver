@@ -326,7 +326,7 @@ impl McpJobState {
   let (status,state)=match &*result {
    Some(v) if v["error"]=="CANCELLED"=>("CANCELLED","cancelled"),
    Some(v) if v["status"]=="ERROR"=>("ERROR","failed"),
-   Some(v) if v["partial"]==true=>("COMPLETED","partial"),
+   Some(v) if self.solve && v["partial"]==true=>("COMPLETED","partial"),
    Some(_)=>("COMPLETED","completed"),
    None if self.cancel.load(Ordering::Acquire)=>("CANCEL_REQUESTED","stopping"),
    None if self.stop.load(Ordering::Acquire)=>("RUNNING","stopping"),

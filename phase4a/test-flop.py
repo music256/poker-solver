@@ -111,7 +111,14 @@ def exercise(process, cache):
     assert second["result"]["solution_id"] != result["solution_id"]
     print("PASS soft timeout, queryable partial and distinct partial cache identity")
 
-    fixture["settings"]["time_limit_s"] = 30
+    fixture["settings"].update(time_limit_s=30, max_iterations=1)
+    capped = wait(launch(fixture))
+    assert capped["job_state"] == "partial", capped
+    assert capped["result"]["stop_reason"] == "MAX_ITERATIONS_REACHED"
+    assert capped["result"]["iterations"] == capped["result"]["exploitability_iteration"] == 1
+    print("PASS iteration cap and final exploitability measurement")
+
+    fixture["settings"]["max_iterations"] = 100000
     job = launch(fixture)
     running = wait(job, lambda state: state["progress"] is not None or state["job_state"] != "running"
                    and state["job_state"] != "queued")

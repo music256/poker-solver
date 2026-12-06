@@ -15,7 +15,8 @@ The GitHub comparison returned identical for `phase2-mcp` and `30caf478c8cdae8fd
 ## Evidence and limitations
 
 - PASS — baseline GitHub comparison and pinned engine checkout.
-- Windows build and integration evidence is recorded in GitHub Actions.
+- [Windows run 2](https://github.com/music256/poker-solver/actions/runs/47652524787) built the release executable. Phase 1 regression, original-cache MCP compatibility, 32-bit and 16-bit native traversal, and batch equality passed. The partial-query test caught a lifecycle classification issue. The query payload was valid and the job had incorrectly inherited the source solution's partial state. The follow-up changes the job state for successful reads to completed.
+- The latest branch workflow run contains verification of that follow-up and the cleanup and safety checks.
 - NOT RUN — Sandy Bridge laptop acceptance, full native F03.1 and numerical WASM parity. F01.5 exact ranges are missing from its report.
 - NOT RUN — forced watchdog timeout and real Windows low-memory refusal. The worker crash test uses an externally terminated subprocess to exercise failure recovery.
 - Pre-tree RAM protection uses an available RAM check and the Windows Job Object hard limit. The pinned engine reports concrete storage sizes after tree construction. Finalization has a 32 MiB safety buffer and remains under the hard cap.
