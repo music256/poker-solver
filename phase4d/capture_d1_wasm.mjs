@@ -142,7 +142,7 @@ export async function captureD1(label) {
   const identity = structuredClone(plan.identity);
   if (build.engine_revision !== identity.engine_revision) throw Error("WASM engine revision differs from lock");
   await module.initThreadPool(identity.threads);
-  const game = new module.GameManager();
+  const game = module.GameManager.new();
   try {
     if (game.d1_raw_export_version() !== 1) throw Error("Build lacks the D1 raw export overlay");
     const start = performance.now();

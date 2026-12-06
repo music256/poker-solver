@@ -47,7 +47,7 @@ try {
       if (!Object.keys(plan).length) throw Error("Synthetic plans missing");
       await binding.default();
       await binding.initThreadPool(1);
-      const game = new binding.GameManager();
+      const game = binding.GameManager.new();
       const version = game.d1_raw_export_version();
       game.free();
       return { version, isolated: crossOriginIsolated, plans: Object.keys(plan).length };

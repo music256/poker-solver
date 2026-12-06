@@ -34,7 +34,19 @@ jobs:
         run: |
           set -euo pipefail
           git merge-base --is-ancestor "$D1_COMMIT" "$GITHUB_SHA"
-          git diff --exit-code "$D1_COMMIT" -- phase4d/fixtures.json phase4d/d1_common.py phase4d/prepare_d1_wasm.py phase4d/index.html phase4d/capture_d1_wasm.mjs phase4d/serve_d1_wasm.py .github/workflows/build-phase4c.yml
+          git diff --exit-code "$D1_COMMIT" -- phase4d/fixtures.json phase4d/d1_common.py phase4d/prepare_d1_wasm.py phase4d/index.html phase4d/serve_d1_wasm.py .github/workflows/build-phase4c.yml
+          python3 - "$D1_COMMIT" <<'PYTHON'
+          from pathlib import Path
+          from subprocess import check_output
+          import sys
+
+          path = "phase4d/capture_d1_wasm.mjs"
+          original = check_output(["git", "show", f"{sys.argv[1]}:{path}"])
+          before = b"  const game = new module.GameManager();\n"
+          after = b"  const game = module.GameManager.new();\n"
+          if original.count(before) != 1 or Path(path).read_bytes() != original.replace(before, after, 1):
+              raise SystemExit("Capture script differs from accepted D1 beyond the exact constructor hotfix")
+          PYTHON
           work="$RUNNER_TEMP/d1-wasm"
           mkdir -p "$work"
           git clone --quiet --no-checkout https://github.com/b-inary/wasm-postflop.git "$work/upstream"
