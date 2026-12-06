@@ -44,7 +44,7 @@ def query(sid,path):
     return poll(v["job_id"])["result"]
 try:
     init=send("initialize",{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ci","version":"1"}})
-    assert init["protocolVersion"]=="2025-11-25" and init["serverInfo"]["version"]=="0.2.0"
+    assert init["protocolVersion"]=="2025-11-25" and init["serverInfo"]["version"]=="0.3.0"
     send("notifications/initialized",notify=True)
     assert send("ping")=={}
     tools=send("tools/list")["tools"]

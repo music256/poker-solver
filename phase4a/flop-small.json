@@ -1,0 +1,88 @@
+{
+  "operation": "solve_spot",
+  "input": {
+    "schema_version": "1.0",
+    "street": "flop",
+    "board": [
+      "Qc",
+      "8h",
+      "4h"
+    ],
+    "starting_pot_bb": 10,
+    "effective_stack_bb": 12,
+    "ranges": {
+      "oop": "AA,KK",
+      "ip": "JJ,TT"
+    },
+    "range_source": "manual",
+    "rake": {
+      "rate": 0.05,
+      "cap_bb": 3
+    },
+    "tree": {
+      "turn": {
+        "oop": {
+          "bet": [
+            "50%"
+          ],
+          "raise": [
+            "a"
+          ]
+        },
+        "ip": {
+          "bet": [
+            "50%"
+          ],
+          "raise": [
+            "a"
+          ]
+        }
+      },
+      "river": {
+        "oop": {
+          "bet": [
+            "50%"
+          ],
+          "raise": [
+            "a"
+          ]
+        },
+        "ip": {
+          "bet": [
+            "50%"
+          ],
+          "raise": [
+            "a"
+          ]
+        }
+      },
+      "add_allin_threshold": 0,
+      "force_allin_threshold": 0.31,
+      "merging_threshold": 0,
+      "flop": {
+        "oop": {
+          "bet": [
+            "50%"
+          ],
+          "raise": [
+            "a"
+          ]
+        },
+        "ip": {
+          "bet": [
+            "50%"
+          ],
+          "raise": [
+            "a"
+          ]
+        }
+      }
+    },
+    "settings": {
+      "compression": false,
+      "target_pct_pot": 1,
+      "max_iterations": 100,
+      "time_limit_s": 30
+    }
+  }
+}

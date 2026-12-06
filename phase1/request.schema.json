@@ -48,13 +48,14 @@
               },
               "street": {
                 "enum": [
+                  "flop",
                   "turn",
                   "river"
                 ]
               },
               "board": {
                 "type": "array",
-                "minItems": 4,
+                "minItems": 3,
                 "maxItems": 5,
                 "uniqueItems": true,
                 "items": {
@@ -118,7 +119,204 @@
                   "add_allin_threshold",
                   "force_allin_threshold",
                   "merging_threshold"
-                ]
+                ],
+                "properties": {
+                  "flop": {
+                    "type": "object",
+                    "required": [
+                      "oop",
+                      "ip"
+                    ],
+                    "properties": {
+                      "oop": {
+                        "type": "object",
+                        "required": [
+                          "bet",
+                          "raise"
+                        ],
+                        "properties": {
+                          "bet": {
+                            "type": "array",
+                            "maxItems": 8,
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "raise": {
+                            "type": "array",
+                            "maxItems": 8,
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      "ip": {
+                        "type": "object",
+                        "required": [
+                          "bet",
+                          "raise"
+                        ],
+                        "properties": {
+                          "bet": {
+                            "type": "array",
+                            "maxItems": 8,
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "raise": {
+                            "type": "array",
+                            "maxItems": 8,
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      "donk": {
+                        "type": [
+                          "array",
+                          "null"
+                        ],
+                        "maxItems": 8,
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "turn": {
+                    "type": "object",
+                    "required": [
+                      "oop",
+                      "ip"
+                    ],
+                    "properties": {
+                      "oop": {
+                        "type": "object",
+                        "required": [
+                          "bet",
+                          "raise"
+                        ],
+                        "properties": {
+                          "bet": {
+                            "type": "array",
+                            "maxItems": 8,
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "raise": {
+                            "type": "array",
+                            "maxItems": 8,
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      "ip": {
+                        "type": "object",
+                        "required": [
+                          "bet",
+                          "raise"
+                        ],
+                        "properties": {
+                          "bet": {
+                            "type": "array",
+                            "maxItems": 8,
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "raise": {
+                            "type": "array",
+                            "maxItems": 8,
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      "donk": {
+                        "type": [
+                          "array",
+                          "null"
+                        ],
+                        "maxItems": 8,
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "river": {
+                    "type": "object",
+                    "required": [
+                      "oop",
+                      "ip"
+                    ],
+                    "properties": {
+                      "oop": {
+                        "type": "object",
+                        "required": [
+                          "bet",
+                          "raise"
+                        ],
+                        "properties": {
+                          "bet": {
+                            "type": "array",
+                            "maxItems": 8,
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "raise": {
+                            "type": "array",
+                            "maxItems": 8,
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      "ip": {
+                        "type": "object",
+                        "required": [
+                          "bet",
+                          "raise"
+                        ],
+                        "properties": {
+                          "bet": {
+                            "type": "array",
+                            "maxItems": 8,
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "raise": {
+                            "type": "array",
+                            "maxItems": 8,
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      "donk": {
+                        "type": [
+                          "array",
+                          "null"
+                        ],
+                        "maxItems": 8,
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
               },
               "settings": {
                 "type": "object",
@@ -127,7 +325,173 @@
                   "target_pct_pot",
                   "max_iterations",
                   "time_limit_s"
+                ],
+                "properties": {
+                  "compression": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "const": "auto"
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "street": {
+                      "const": "flop"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "board": {
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "tree": {
+                      "required": [
+                        "flop",
+                        "turn"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "street": {
+                      "const": "turn"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "board": {
+                      "minItems": 4,
+                      "maxItems": 4
+                    },
+                    "tree": {
+                      "required": [
+                        "turn"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "street": {
+                      "const": "river"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "board": {
+                      "minItems": 5,
+                      "maxItems": 5
+                    },
+                    "tree": {
+                      "required": []
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "query_solution"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "input": {
+            "required": [
+              "solution_id"
+            ],
+            "oneOf": [
+              {
+                "required": [
+                  "node_path"
                 ]
+              },
+              {
+                "required": [
+                  "nodes"
+                ]
+              }
+            ],
+            "properties": {
+              "node_path": {
+                "type": "array",
+                "maxItems": 128,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "combo": {
+                "type": "string"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200
+              },
+              "solution_id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "nodes": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "node_path"
+                  ],
+                  "properties": {
+                    "node_path": {
+                      "type": "array",
+                      "maxItems": 128,
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "combo": {
+                      "type": "string"
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 32
+                    }
+                  }
+                }
               }
             }
           }
