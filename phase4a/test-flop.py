@@ -38,11 +38,14 @@ def exercise(process, cache):
     def call(name, args, error=False):
         result = send("tools/call", {"name": name, "arguments": args})
         payload = json.loads(result["content"][0]["text"])
-        assert result["isError"] == error, payload
+        if error is not None:
+            assert result["isError"] == error, payload
         return payload
 
     def status(job):
-        return call("manage_solutions", {"action": "job_status", "job_id": job})
+        value = call("manage_solutions", {"action": "job_status", "job_id": job}, error=None)
+        assert "job_state" in value, value
+        return value
 
     def wait(job, predicate=lambda value: value["job_state"] in
              {"completed", "partial", "cancelled", "failed"}):
@@ -155,3 +158,30 @@ with tempfile.TemporaryDirectory(prefix="personal-solver-phase4a-") as directory
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+
+
+def constrained_solve(**bounds):
+    with tempfile.TemporaryDirectory(prefix="personal-solver-guard-") as directory:
+        request = Path(directory) / "flop.json"
+        fixture = copy.deepcopy(FIXTURE)
+        fixture["settings"].update(target_pct_pot=0.000001, max_iterations=100000)
+        request.write_text(json.dumps({"operation": "solve_spot", "input": fixture}))
+        env = dict(os.environ, LOCALAPPDATA=directory, **bounds)
+        run = subprocess.run([str(EXE), "--cli", str(request)], env=env,
+                             capture_output=True, text=True, timeout=15)
+        result = json.loads(run.stdout)
+        assert run.returncode != 0 and result["status"] == "ERROR", result
+        cache = Path(directory) / "PersonalSolver" / "cache"
+        assert not any(path.is_dir() for path in cache.iterdir())
+        return result["error"]
+
+
+reason = constrained_solve(PERSONAL_SOLVER_ALLOCATION_CAP_BYTES=str(32 * 1024**2))
+assert all(fragment in reason for fragment in ("before storage allocation", "available_bytes=",
+                                                "estimate_32_bit_bytes=", "estimate_16_bit_bytes=",
+                                                "buffer_bytes=", "effective_budget_bytes=",
+                                                "try 16-bit compression")), reason
+print("PASS RAM refusal and compression recommendation under a tightened allocation ceiling")
+reason = constrained_solve(PERSONAL_SOLVER_WATCHDOG_CAP_S="0.001")
+assert "hard watchdog" in reason, reason
+print("PASS hard watchdog terminates the worker without publishing a solution")

@@ -6,11 +6,11 @@ use std::{fs,io::{self,Read,Write,BufRead},path::{Path,PathBuf},process::{Comman
 use windows_sys::Win32::{Foundation::CloseHandle,System::{JobObjects::*,SystemInformation::{GlobalMemoryStatusEx,MEMORYSTATUSEX},ProcessStatus::{GetProcessMemoryInfo,PROCESS_MEMORY_COUNTERS},Threading::{GetCurrentProcess,CreateMutexW,WaitForSingleObject,ReleaseMutex,CreateEventW,OpenEventW,SetEvent,EVENT_MODIFY_STATE}}};
 const ENGINE:&str="9d1509fe5077d019825f833eed04b16d342dfda1";
 const MIB:u64=1048576;
-const QUOTA:u64=1024*MIB;
+const QUOTA:u64=4096*MIB;
 type R<T>=Result<T,String>;
 fn fail(s:&str)->String{s.into()}
 fn available()->R<u64>{unsafe{let mut m:MEMORYSTATUSEX=std::mem::zeroed();m.dwLength=std::mem::size_of::<MEMORYSTATUSEX>() as u32;if GlobalMemoryStatusEx(&mut m)==0{Err(fail("SAFETY_GUARD_UNAVAILABLE"))}else{Ok(m.ullAvailPhys)}}}
-fn memory()->R<(usize,usize)>{unsafe{let mut m:PROCESS_MEMORY_COUNTERS=std::mem::zeroed();m.cb=std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;if GetProcessMemoryInfo(GetCurrentProcess(),&mut m,m.cb)==0{Err(fail("SAFETY_GUARD_UNAVAILABLE"))}else{Ok((m.PeakWorkingSetSize,m.PeakPagefileUsage))}}}
+fn memory()->R<(usize,usize,usize)>{unsafe{let mut m:PROCESS_MEMORY_COUNTERS=std::mem::zeroed();m.cb=std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;if GetProcessMemoryInfo(GetCurrentProcess(),&mut m,m.cb)==0{Err(fail("SAFETY_GUARD_UNAVAILABLE"))}else{Ok((m.PeakWorkingSetSize,m.PeakPagefileUsage,m.PagefileUsage))}}}
 fn root()->R<PathBuf>{let p=PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA missing")?).join("PersonalSolver").join("cache");fs::create_dir_all(&p).map_err(err)?;Ok(p)}
 fn err(e:impl std::fmt::Display)->String{e.to_string()}
 fn read(p:&Path)->R<Value>{let f=fs::File::open(p).map_err(err)?;if f.metadata().map_err(err)?.len()>16*MIB{return Err(fail("INVALID_INPUT: JSON too large"));}serde_json::from_reader(f).map_err(err)}
@@ -65,13 +65,19 @@ fn dump(tree:&mut ActionTree,path:&mut Vec<String>,rows:&mut Vec<Value>)->R<()>{
 const RAM_BUFFER:u64=32*MIB;
 fn check_ram(stage:&str, additional:u64, budget:u64, commit:u64) -> R<()> {
  let avail=available()?;
- let effective=avail.min(budget.saturating_sub(commit));
+ // An explicitly smaller allocation ceiling is useful on shared machines.
+ let ceiling=std::env::var("PERSONAL_SOLVER_ALLOCATION_CAP_BYTES").ok()
+  .and_then(|value|value.parse::<u64>().ok()).unwrap_or(u64::MAX);
+ let effective=avail.min(budget.saturating_sub(commit)).min(ceiling);
  if additional.saturating_add(RAM_BUFFER)>effective {
   return Err(format!("MEMORY_BUDGET_EXCEEDED: {stage}; available_bytes={avail}; estimated_additional_bytes={additional}; buffer_bytes={RAM_BUFFER}; effective_budget_bytes={effective}; try 16-bit compression or a smaller tree"));
  }
  Ok(())
 }
 fn progress_file(id:&str, suffix:&str)->R<PathBuf> {
+ if id.is_empty() || id.len()>100 || !id.bytes().all(|byte|byte.is_ascii_alphanumeric() || byte==b'-') {
+  return Err(fail("INVALID_INPUT: worker job identity"));
+ }
  Ok(root()?.join(format!(".{id}.{suffix}")))
 }
 fn publish_progress(path:&Path, value:&Value)->R<()> {
@@ -106,12 +112,12 @@ fn solve(v:&Value,budget:u64,job_id:&str)->R<Value>{
  let warnings=if config.force_allin_threshold>0.30 {
   vec!["Force all-in exceeds 30% of the pot after a hypothetical call."]
  } else { Vec::new() };
- check_ram("before tree",0,budget,memory()?.1 as u64)?;
+ check_ram("before tree",0,budget,memory()?.2 as u64)?;
  let t=Instant::now();let tree=ActionTree::new(config.clone())?;let mut game=PostFlopGame::with_config(cards,tree)?;let build=t.elapsed().as_secs_f64()*1000.;
  let (normal,compressed)=game.memory_usage();// Engine totals include resident tree data. The difference is the exact compressed storage size.
  let compressed_storage=normal.saturating_sub(compressed);
  let normal_storage=compressed_storage.saturating_mul(2);
- let commit=memory()?.1 as u64;
+ let commit=memory()?.2 as u64;
  let compression=match requested {
   Some(mode) => mode,
   None => check_ram("uncompressed storage",normal_storage,budget,commit).is_err(),
@@ -133,7 +139,7 @@ fn solve(v:&Value,budget:u64,job_id:&str)->R<Value>{
   "elapsed_seconds":started.elapsed().as_secs_f64(),
   "target_pct_pot":input["settings"]["target_pct_pot"],"target_chips":target,
   "max_iterations":max,"requested_compression":input["settings"]["compression"],
-  "compression":compression,"estimated_memory_bytes":estimate,
+  "compression":compression,"actual_compression":if compression {"int16"} else {"float32"},"estimated_memory_bytes":estimate,
   "estimate_32_bit_bytes":normal,"estimate_16_bit_bytes":compressed,"warnings":warnings
  });
  let mut last_report=Instant::now();
@@ -165,7 +171,7 @@ fn solve(v:&Value,budget:u64,job_id:&str)->R<Value>{
  let final_progress=progress(done,measured_at,exp);
  publish_progress(&progress_path,&final_progress)?;
  let solve_ms=t.elapsed().as_secs_f64()*1000.;
- check_ram("before finalization",0,budget,memory()?.1 as u64)?;
+ check_ram("before finalization",0,budget,memory()?.2 as u64)?;
  finalize(&mut game);
  game.set_target_storage_mode(BoardState::River)?;
  let partial=exp>target;
@@ -179,7 +185,7 @@ fn solve(v:&Value,budget:u64,job_id:&str)->R<Value>{
  write(&tmp.join("input.json"),&input)?;
  save_data_to_file(&game,&id,tmp.join("solution.bin"),None)?;
  let mut audit=ActionTree::new(config.clone())?;let mut rows=Vec::new();dump(&mut audit,&mut Vec::new(),&mut rows)?;write(&tmp.join("tree.json"),&json!({"abstract_nodes":rows,"chance_cards":"query via turn:<card> or river:<card>"}))?;
- let (ws,commit)=memory()?;let mut summary=json!({"solution_id":id,"input_hash":input_hash,"schema_version":"1.0","engine_version":"0.1.0","engine_commit":ENGINE,"build_target":"x86_64-pc-windows-msvc/sandybridge","cache_hit":false,"status":if exp<=target{"OK"}else{"TARGET_NOT_REACHED"},"stop_reason":stop,"target_reached":exp<=target,"iterations":done,"tree_nodes":game.benchmark_node_count(),"tree_build_time_ms":build,"allocation_time_ms":allocation,"solve_time_ms":solve_ms,"estimated_memory_bytes":estimate,"peak_working_set_bytes":ws,"peak_commit_bytes":commit,"compression":compression,"exploitability_chips":exp,"exploitability_bb":exp/100.,"exploitability_pct_pot":100.*exp/config.starting_pot as f32,"convergence_history":history,"ev_baseline":"decision_point_fold_zero"});
+ let (ws,commit,_)=memory()?;let mut summary=json!({"solution_id":id,"input_hash":input_hash,"schema_version":"1.0","engine_version":"0.1.0","engine_commit":ENGINE,"build_target":"x86_64-pc-windows-msvc/sandybridge","cache_hit":false,"status":if exp<=target{"OK"}else{"TARGET_NOT_REACHED"},"stop_reason":stop,"target_reached":exp<=target,"iterations":done,"tree_nodes":game.benchmark_node_count(),"tree_build_time_ms":build,"allocation_time_ms":allocation,"solve_time_ms":solve_ms,"estimated_memory_bytes":estimate,"peak_working_set_bytes":ws,"peak_commit_bytes":commit,"compression":compression,"exploitability_chips":exp,"exploitability_bb":exp/100.,"exploitability_pct_pot":100.*exp/config.starting_pot as f32,"convergence_history":history,"ev_baseline":"decision_point_fold_zero"});
  for (key,value) in final_progress.as_object().ok_or("progress object missing")? {
   summary[key]=value.clone();
  }
@@ -256,7 +262,7 @@ fn control(v:&Value)->R<Value>{
 }
 struct Active(PathBuf);impl Drop for Active{fn drop(&mut self){let _=fs::remove_file(&self.0);}}
 fn supervise(v:&Value)->R<Value>{supervise_cancel(v,None,None)}
-fn supervise_cancel(v:&Value,cancel:Option<&AtomicBool>,mcp_job:Option<&McpJob>)->R<Value>{
+fn supervise_cancel(v:&Value,cancel:Option<&AtomicBool>,mcp_job:Option<&McpJobState>)->R<Value>{
  if cancel.is_some_and(|c|c.load(Ordering::Acquire)){return Err(fail("CANCELLED"))}
  if v["operation"]=="manage_solutions" && (v["input"]["action"]=="status"||v["input"]["action"]=="cancel"||v["input"]["action"]=="stop"){return control(&v["input"])}
 
@@ -284,7 +290,11 @@ fn supervise_cancel(v:&Value,cancel:Option<&AtomicBool>,mcp_job:Option<&McpJob>)
  let name=format!("Local\\PersonalSolver-cancel-{job_id}");let event=Handle(unsafe{CreateEventW(std::ptr::null(),1,0,wide(&name).as_ptr())});if event.0.is_null(){return Err(fail("SAFETY_GUARD_UNAVAILABLE: cancel event"))}
  let active=active_path()?;let _active=Active(active.clone());let tmp=active.with_extension("tmp");write(&tmp,&json!({"job_id":job_id,"event":name,"operation":v["operation"],"worker_pid":pid}))?;if active.exists(){fs::remove_file(&active).map_err(err)?;}fs::rename(&tmp,&active).map_err(err)?;
 let mut stdin=child.stdin.take().ok_or("worker stdin")?;let mut request=v.clone();request["worker_job_id"]=json!(job_id);serde_json::to_writer(&mut stdin,&request).map_err(err)?;drop(stdin);
- let limit=if v["operation"]=="solve_spot"{v["input"]["settings"]["time_limit_s"].as_f64().unwrap_or(300.).clamp(0.001,3600.)+60.}else{120.};let t=Instant::now();
+ let default_limit=if v["operation"]=="solve_spot"{v["input"]["settings"]["time_limit_s"].as_f64().unwrap_or(300.).clamp(0.001,3600.)+60.}else{120.};
+ let limit=std::env::var("PERSONAL_SOLVER_WATCHDOG_CAP_S").ok()
+  .and_then(|value|value.parse::<f64>().ok()).filter(|seconds|seconds.is_finite() && *seconds>=0.001)
+  .map_or(default_limit,|seconds|seconds.min(default_limit));
+ let t=Instant::now();
  loop{
  if let Some(job)=mcp_job {
   job.started.store(true,Ordering::Release);
@@ -297,18 +307,20 @@ let mut stdin=child.stdin.take().ok_or("worker stdin")?;let mut request=v.clone(
 fn main(){let args:Vec<String>=std::env::args().collect();if args.get(1).map(String::as_str)==Some("--mcp"){if let Err(e)=mcp(){eprintln!("MCP transport: {e}");std::process::exit(1)}return;}let result=match args.get(1).map(String::as_str){Some("--worker")=>{let mut s=String::new();match io::stdin().take(16*MIB).read_to_string(&mut s){Ok(_)=>serde_json::from_str::<Value>(&s).map_err(err).and_then(|v|worker(&v,args.get(2).and_then(|s|s.parse().ok()).unwrap_or(0))),Err(e)=>Err(err(e))}},Some("--cli")=>args.get(2).ok_or_else(||fail("INVALID_INPUT: request path")).and_then(|p|read(Path::new(p))).and_then(|v|supervise(&v)),_=>Err(fail("usage: personal-solver --cli request.json"))};let v=output(result);println!("{}",serde_json::to_string_pretty(&v).unwrap());if v["status"]=="ERROR"&&args.get(1).map(String::as_str)!=Some("--worker"){std::process::exit(1)}}
 
 const MCP_VERSION:&str="0.3.0";
-#[derive(Clone)]
 struct McpJob {
+ state:Arc<McpJobState>,
+ thread:std::thread::JoinHandle<()>,
+}
+struct McpJobState {
  id:String,
  solve:bool,
- cancel:Arc<AtomicBool>,
- stop:Arc<AtomicBool>,
- started:Arc<AtomicBool>,
- progress:Arc<Mutex<Option<Value>>>,
- result:Arc<Mutex<Option<Value>>>,
- thread:Option<Arc<std::thread::JoinHandle<()>>>,
+ cancel:AtomicBool,
+ stop:AtomicBool,
+ started:AtomicBool,
+ progress:Mutex<Option<Value>>,
+ result:Mutex<Option<Value>>,
 }
-impl McpJob {
+impl McpJobState {
  fn snapshot(&self)->R<Value>{
   let result=self.result.lock().map_err(err)?;
   let (status,state)=match &*result {
@@ -323,7 +335,10 @@ impl McpJob {
   };
   let mut snapshot=json!({"job_id":self.id,"status":status,"job_state":state,
    "progress":*self.progress.lock().map_err(err)?});
-  if let Some(value)=&*result {snapshot["result"]=value.clone();}
+  if let Some(value)=&*result {
+   snapshot["result"]=value.clone();
+   if value.get("stop_reason").is_some(){snapshot["stop_reason"]=value["stop_reason"].clone();}
+  }
   Ok(snapshot)
  }
  fn running(&self)->bool{self.result.lock().map(|x|x.is_none()).unwrap_or(false)}
@@ -338,22 +353,22 @@ fn tool_defs()->Value{
  ])
 }
 fn launch_job(jobs:&mut Vec<McpJob>,operation:&str,args:&Value)->R<Value>{
- if jobs.iter().any(|j|j.running()){return Err(fail("BUSY: active MCP job; poll manage_solutions"))}
+ if jobs.iter().any(|j|j.state.running()){return Err(fail("BUSY: active MCP job; poll manage_solutions"))}
  while jobs.len()>=8{jobs.remove(0);}
  let id=format!("mcp-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?.as_nanos());
- let mut job=McpJob{
+ let state=Arc::new(McpJobState{
   id:id.clone(),solve:operation=="solve_spot",
   cancel:Default::default(),stop:Default::default(),started:Default::default(),
-  progress:Default::default(),result:Default::default(),thread:None,
- };
- let worker=job.clone();
+  progress:Default::default(),result:Default::default(),
+ });
+ let worker=state.clone();
  let req=json!({"operation":operation,"input":args});
- job.thread=Some(Arc::new(std::thread::spawn(move||{
+ let thread=std::thread::spawn(move||{
   let v=std::panic::catch_unwind(||output(supervise_cancel(&req,Some(&worker.cancel),Some(&worker))))
     .unwrap_or_else(|_|json!({"status":"ERROR","error":"WORKER_CRASH: supervisor panic"}));
   if let Ok(mut slot)=worker.result.lock(){*slot=Some(v);}
- })));
- jobs.push(job);
+ });
+ jobs.push(McpJob{state,thread});
  Ok(json!({"job_id":id,"status":"RUNNING","job_state":"queued","poll":"manage_solutions(action=job_status, job_id)"}))
 
 }
@@ -364,7 +379,7 @@ fn mcp_call(jobs:&mut Vec<McpJob>,name:&str,args:&Value)->R<Value>{
  "query_solution"=>{valid_id(text(&args["solution_id"])?)?;if !args["node_path"].is_array()&&!args["nodes"].is_array(){return Err(fail("INVALID_INPUT: node_path"))} // async loading avoids protocol timeout on large binary
  launch_job(jobs,name,args)},
  "manage_solutions"=>{let a=text(&args["action"])?;match a{
- "job_status"|"job_cancel"|"job_stop"=>{let id=text(&args["job_id"])?;let j=jobs.iter().find(|j|j.id==id).ok_or("JOB_NOT_FOUND")?;if a=="job_cancel"&&j.running(){j.cancel.store(true,Ordering::Release);}
+ "job_status"|"job_cancel"|"job_stop"=>{let id=text(&args["job_id"])?;let j=jobs.iter().map(|job|job.state.as_ref()).find(|j|j.id==id).ok_or("JOB_NOT_FOUND")?;if a=="job_cancel"&&j.running(){j.cancel.store(true,Ordering::Release);}
  if a=="job_stop" && j.running() {
   if !j.solve{return Err(fail("INVALID_INPUT: stop requires a solve job"))}
   j.stop.store(true,Ordering::Release);
@@ -395,7 +410,7 @@ fn mcp()->R<()>{
  _=>rpc_error(id,-32601,"Method not found")};
  rpc_write(&mut out,&response)?;
  }Ok(())})();
- for j in &jobs{j.cancel.store(true,Ordering::Release);}
- for mut j in jobs{if let Some(t)=j.thread.take(){if let Ok(handle)=Arc::try_unwrap(t){let _=handle.join();}}}
+ for j in &jobs{j.state.cancel.store(true,Ordering::Release);}
+ for j in jobs{let _=j.thread.join();}
  transport
 }
