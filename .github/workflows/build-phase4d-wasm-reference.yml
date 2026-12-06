@@ -1,0 +1,130 @@
+name: Phase 4D.1 WASM Reference Build
+
+on:
+  push:
+    branches: [phase4d-wasm-build]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase4d-wasm-reference
+  cancel-in-progress: false
+
+env:
+  D1_COMMIT: ab415efda727c051befe9ad15be90f39339654cc
+  WASM_UPSTREAM: 97360db7644329b1c23a7adf06e9aa59406e4d4b
+  SOLVER_ENGINE: 9d1509fe5077d019825f833eed04b16d342dfda1
+  CARGO_LOCK_SHA256: 71bde81d22645ba7d3afaceeb4380f3e607a58362c157591e1b1e3f8061a27d0
+  WASM_PACK_SHA256: 7339ba3ad776bd5fc04dd5d6b9babe952648050a54226c08206fab4ffeec621f
+  RUSTUP_TOOLCHAIN: nightly-2023-10-01
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+
+jobs:
+  reference:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify D1 inputs and fetch pinned public source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$D1_COMMIT" "$GITHUB_SHA"
+          git diff --exit-code "$D1_COMMIT" -- phase4d/fixtures.json phase4d/d1_common.py phase4d/prepare_d1_wasm.py phase4d/index.html phase4d/capture_d1_wasm.mjs phase4d/serve_d1_wasm.py .github/workflows/build-phase4c.yml
+          work="$RUNNER_TEMP/d1-wasm"
+          mkdir -p "$work"
+          git clone --quiet --no-checkout https://github.com/b-inary/wasm-postflop.git "$work/upstream"
+          git -C "$work/upstream" checkout --quiet --detach "$WASM_UPSTREAM"
+          test "$(git -C "$work/upstream" rev-parse HEAD)" = "$WASM_UPSTREAM"
+          git clone --quiet --no-checkout https://github.com/b-inary/postflop-solver.git "$work/engine"
+          git -C "$work/engine" checkout --quiet --detach "$SOLVER_ENGINE"
+          test "$(git -C "$work/engine" rev-parse HEAD)" = "$SOLVER_ENGINE"
+          lock="$work/upstream/rust/solver-mt/Cargo.lock"
+          echo "$CARGO_LOCK_SHA256  $lock" | sha256sum --check
+          python3 - "$lock" <<'PY'
+          import os, re, sys
+          from pathlib import Path
+          packages = {p['name']: p for block in Path(sys.argv[1]).read_text().split('[[package]]')
+                      if 'name = ' in block for p in [dict(re.findall(r'^(name|version|source) = "([^"\n]+)"$', block, re.M))]}
+          assert packages['postflop-solver']['source'] == ('git+https://github.com/b-inary/postflop-solver#' + os.environ['SOLVER_ENGINE'])
+          for name in ('wasm-bindgen', 'rayon', 'js-sys', 'postflop-solver'):
+              print(name, packages[name]['version'], packages[name]['source'])
+          assert packages['wasm-bindgen']['version'] == '0.2.87'
+          PY
+          python3 -B phase4d/prepare_d1_wasm.py --upstream "$work/upstream" --serve-dir "$work/site"
+          git -C "$work/upstream" diff --name-only | diff -u - <(printf '%s\n' rust/solver-src/lib.rs)
+      - name: Install pinned build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src --target wasm32-unknown-unknown
+          work="$RUNNER_TEMP/d1-wasm"
+          mkdir -p "$work/bin"
+          archive="$work/wasm-pack.tar.gz"
+          prefix=wasm-pack-v0.12.1-x86_64-unknown-linux-musl
+          curl --fail --silent --show-error --location --retry 3 https://github.com/wasm-bindgen/wasm-pack/releases/download/v0.12.1/"$prefix.tar.gz" --output "$archive"
+          echo "$WASM_PACK_SHA256  $archive" | sha256sum --check
+          tar -xzf "$archive" --strip-components=1 -C "$work/bin" "$prefix/wasm-pack"
+          echo "$work/bin" >> "$GITHUB_PATH"
+      - name: Build locked WASM and record actual tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/d1-wasm"
+          cd "$work/upstream/rust/solver-mt"
+          target=wasm32-unknown-unknown
+          rustup target list --installed | grep -Fx "$target"
+          { rustc -Vv; cargo -V; wasm-pack --version; python3 --version; } | tee "$work/toolchain.txt"
+          grep -Fx 'wasm-pack 0.12.1' "$work/toolchain.txt"
+          # Use upstream target flags, release profile and wasm-opt settings.
+          wasm-pack build --target web --release --out-dir "$work/generated" . -- --locked
+          cargo metadata --locked --format-version 1 --filter-platform "$target" > "$work/cargo-metadata.json"
+          echo "$CARGO_LOCK_SHA256  Cargo.lock" | sha256sum --check
+          git -C "$work/upstream" diff --name-only | diff -u - <(printf '%s\n' rust/solver-src/lib.rs)
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Stage allowlisted runtime and smoke-test initialization only
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/d1-wasm"
+          node --version | tee -a "$work/toolchain.txt"
+          google-chrome --version | tee -a "$work/toolchain.txt"
+          python3 -B phase4d/wasm_reference_package.py stage "$work"
+          python3 -B phase4d/serve_d1_wasm.py --directory "$work/site" --port 8765 > "$work/http.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; cat "$work/http.log"' EXIT
+          for attempt in {1..30}; do
+            if curl -fsS http://127.0.0.1:8765/wasm_build.json > /dev/null; then break; fi
+            sleep 0.2
+          done
+          curl -fsS http://127.0.0.1:8765/wasm_build.json > /dev/null
+          timeout 55s node phase4d/wasm_reference_smoke.mjs
+      - name: Verify package and publish its SHA-256 in the run summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/d1-wasm"
+          python3 -B phase4d/wasm_reference_package.py zip "$work"
+          cd "$work/upload"
+          test "$(find . -mindepth 1 -printf '%P\n')" = 'Phase4D-D1-WASM-Reference.zip'
+          {
+            echo '### Verified WASM Reference (initialization only, no Solve)'
+            echo 'WASM binary, browser runtime, raw export v1 and ZIP checksums passed.'
+            echo '~~~text'
+            sha256sum Phase4D-D1-WASM-Reference.zip
+            cat "$work/toolchain.txt"
+            echo '~~~'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Phase4D-D1-WASM-Reference
+          path: ${{ runner.temp }}/d1-wasm/upload/Phase4D-D1-WASM-Reference.zip
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
