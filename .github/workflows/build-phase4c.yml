@@ -13,7 +13,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 25
     env:
-      RUSTFLAGS: '-C target-cpu=sandybridge -C target-feature=+crt-static'
+      RUSTFLAGS: '-C target-cpu=sandybridge -C target-feature=+crt-static,-avx2'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,7 +54,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Rust install failed' }
           rustup target add x86_64-pc-windows-msvc --toolchain 1.85.1
           if ($LASTEXITCODE -ne 0) { throw 'Target install failed' }
-          cargo +1.85.1 build --release --target x86_64-pc-windows-msvc --no-default-features --features bincode,rayon --example personal-solver --example phase1-legacy
+          cargo +1.85.1 generate-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo dependency resolution failed' }
+          Get-FileHash -Algorithm SHA256 -LiteralPath Cargo.lock | Out-String | Add-Content $env:GITHUB_STEP_SUMMARY
+          cargo +1.85.1 build --locked --release --target x86_64-pc-windows-msvc --no-default-features --features bincode,rayon --example personal-solver --example phase1-legacy
           if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
       - name: Run legacy CLI and prepare original-format cache
         shell: pwsh
@@ -93,6 +96,12 @@ jobs:
         run: |
           python phase4c/test-integration.py
           if ($LASTEXITCODE -ne 0) { throw 'Phase 4C mapping workflow failed' }
+      - name: Verify bounded Phase 4D.1 synthetic numerics
+        if: github.ref == 'refs/heads/phase4d-validation'
+        shell: pwsh
+        run: |
+          python -B phase4d/test_d1.py --exe dist/personal-solver.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Phase 4D.1 synthetic numerical regression failed' }
       - name: Package allowlisted Windows files and record checksums
         shell: pwsh
         run: |
@@ -133,6 +142,7 @@ jobs:
           ) | Set-Content -Encoding ascii dist/SHA256-Phase4C.txt
           Get-Content -LiteralPath (Join-Path $package 'BUILD.txt'),dist/SHA256-Phase4C.txt | Add-Content $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
+        if: github.ref != 'refs/heads/phase4d-validation'
         with:
           name: PersonalSolver-Phase4C-Windows-x64
           path: |

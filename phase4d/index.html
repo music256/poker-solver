@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>D1 WASM evidence</title>
+<main>
+  <h1>D1 WASM evidence</h1>
+  <p>Run one synthetic fixture at a time. Keep the tab open until its JSON downloads.</p>
+  <label for="fixture">Fixture</label>
+  <select id="fixture">
+    <option>small-flop</option><option>small-turn</option><option>small-river</option><option>medium</option>
+  </select>
+  <button id="run">Run and download JSON</button>
+  <p id="status" role="status"></p>
+</main>
+<script type="module">
+  import {downloadD1} from "./capture_d1_wasm.mjs";
+  const button = document.querySelector("#run");
+  const status = document.querySelector("#status");
+  button.addEventListener("click", async () => {
+    const fixture = document.querySelector("#fixture").value;
+    button.disabled = true;
+    status.textContent = "Running " + fixture + "…";
+    await new Promise(resolve => setTimeout(resolve, 50));
+    try {
+      await downloadD1(fixture);
+      status.textContent = "Downloaded " + fixture + "-wasm.json. Reload before running another fixture.";
+    } catch (error) {
+      status.textContent = "Capture stopped: " + error.message + ". Reload to retry.";
+    }
+  });
+</script>
