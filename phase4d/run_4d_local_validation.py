@@ -267,6 +267,11 @@ def run(exe, book, case, label, output, dry=False, bounded=False):
 
 
 def main():
+    stage = argparse.ArgumentParser(add_help=False)
+    stage.add_argument("--stage", choices=["D1", "D2"])
+    if stage.parse_known_args()[0].stage == "D2":
+        from d2_runner import main as d2_main
+        return d2_main()
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--stage", required=True, choices=["D1"])
     p.add_argument("--fixture", required=True, choices=["analytic", "small-flop", "small-turn", "small-river", "medium"])

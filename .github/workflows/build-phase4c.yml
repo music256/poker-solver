@@ -102,6 +102,21 @@ jobs:
         run: |
           python -B phase4d/test_d1.py --exe dist/personal-solver.exe
           if ($LASTEXITCODE -ne 0) { throw 'Phase 4D.1 synthetic numerical regression failed' }
+      - name: Build the separate D2 preflight probe
+        if: github.ref == 'refs/heads/phase4d-validation'
+        shell: pwsh
+        run: |
+          python -B phase4d/build_d2_probe.py --native-source phase1/personal-solver.rs --output engine/examples/d2_preflight.rs
+          if ($LASTEXITCODE -ne 0) { throw 'Phase 4D.2 probe source generation failed' }
+          cargo +1.85.1 build --manifest-path engine/Cargo.toml --locked --release --target x86_64-pc-windows-msvc --no-default-features --features bincode,rayon --example d2_preflight
+          if ($LASTEXITCODE -ne 0) { throw 'Phase 4D.2 probe build failed' }
+          Copy-Item engine/target/x86_64-pc-windows-msvc/release/examples/d2_preflight.exe dist/d2_preflight.exe
+      - name: Verify bounded Phase 4D.2 synthetic resource safety
+        if: github.ref == 'refs/heads/phase4d-validation'
+        shell: pwsh
+        run: |
+          python -B phase4d/test_d2.py --exe dist/personal-solver.exe --probe dist/d2_preflight.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Phase 4D.2 synthetic resource safety failed' }
       - name: Package allowlisted Windows files and record checksums
         shell: pwsh
         run: |
