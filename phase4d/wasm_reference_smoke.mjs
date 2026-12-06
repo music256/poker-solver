@@ -42,15 +42,8 @@ try {
     expression: `(async () => {
       await new Promise(resolve => document.readyState === "complete" ? resolve() : addEventListener("load", resolve, {once: true}));
       if (!crossOriginIsolated) throw Error("COOP/COEP isolation missing");
-      const binding = await import("/pkg/solver-mt/solver.js");
-      const plan = await (await fetch("/wasm_plans.json")).json();
-      if (!Object.keys(plan).length) throw Error("Synthetic plans missing");
-      await binding.default();
-      await binding.initThreadPool(1);
-      const game = binding.GameManager.new();
-      const version = game.d1_raw_export_version();
-      game.free();
-      return { version, isolated: crossOriginIsolated, plans: Object.keys(plan).length };
+      const { runD1Worker } = await import("/d1_worker_client.mjs");
+      return await runD1Worker({ type: "initialize" });
     })()`,
     awaitPromise: true, returnByValue: true,
   }}));
@@ -59,8 +52,10 @@ try {
   const response = await Promise.race([receive, deadline]).finally(() => clearTimeout(timer));
   assert(response, "Timed out initializing the module or its worker (no Solve started)");
   assert(!response.error && !response.result?.exceptionDetails, JSON.stringify(response));
-  assert.deepEqual(response.result.result.value, { version: 1, isolated: true, plans: 4 });
-  console.log("Browser initialized WASM and a worker successfully; D1 raw export version 1; no Solve.");
+  assert.deepEqual(response.result.result.value, {
+    version: 1, isolated: true, context: "dedicated-worker", threads: 4, plans: 4, atomicsWait: "not-equal",
+  });
+  console.log("Dedicated Worker initialized WASM, four Rayon threads and GameManager; Atomics.wait allowed; D1 raw export version 1; no Solve.");
 } finally {
   socket?.close();
   chrome.kill();

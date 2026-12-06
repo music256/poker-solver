@@ -14,7 +14,7 @@
   <p id="status" role="status"></p>
 </main>
 <script type="module">
-  import {downloadD1} from "./capture_d1_wasm.mjs";
+  import {downloadD1} from "./d1_worker_client.mjs";
   const button = document.querySelector("#run");
   const status = document.querySelector("#status");
   button.addEventListener("click", async () => {
@@ -26,6 +26,7 @@
       await downloadD1(fixture);
       status.textContent = "Downloaded " + fixture + "-wasm.json. Reload before running another fixture.";
     } catch (error) {
+      console.error(error);
       status.textContent = "Capture stopped: " + error.message + ". Reload to retry.";
     }
   });

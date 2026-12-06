@@ -1,4 +1,7 @@
-// User-run raw evidence collector for the pinned upstream WASM Postflop MT build.
+// Dedicated Worker entry: the browser main thread must not enter the MT WASM engine.
+if (!(self instanceof DedicatedWorkerGlobalScope)) {
+  throw Error("D1 WASM must run inside a dedicated worker");
+}
 const deck = Array.from("23456789TJQKA").flatMap(rank => Array.from("cdhs", suit => rank + suit));
 const card = text => {
   const id = deck.indexOf(text);
@@ -129,22 +132,60 @@ async function fetchData(name) {
   return response;
 }
 
-export async function captureD1(label) {
+let terminalSent = false;
+function reply(payload) {
+  if (terminalSent) return;
+  self.postMessage(payload);
+  terminalSent = true;
+}
+
+function reportError(error) {
+  reply({type: "error", error: {
+    name: error?.name ?? "Error",
+    message: error?.message ?? String(error),
+    stack: error?.stack ?? "",
+  }});
+}
+
+async function withGame(threads, run) {
   if (!crossOriginIsolated) throw Error("Use the loopback D1 server with COOP/COEP enabled");
+  const module = await import("./pkg/solver-mt/solver.js");
+  let poolReady = false;
+  let game;
+  let failed = false;
+  try {
+    await module.default();
+    await module.initThreadPool(threads);
+    poolReady = true;
+    game = module.GameManager.new();
+    const version = game.d1_raw_export_version();
+    if (version !== 1) throw Error("Build lacks the D1 raw export overlay");
+    return await run(game, version);
+  } catch (error) {
+    failed = true;
+    // Send the original stack before any WASM cleanup can fail or stall.
+    reportError(error);
+    throw error;
+  } finally {
+    const cleanupErrors = [];
+    try { game?.free(); } catch (error) { cleanupErrors.push(error); }
+    try {
+      if (poolReady && module.exitThreadPool) await module.exitThreadPool();
+    } catch (error) { cleanupErrors.push(error); }
+    if (!failed && cleanupErrors.length) throw cleanupErrors[0];
+  }
+}
+
+async function captureD1(label) {
   const plan = (await (await fetchData("wasm_plans.json")).json())[label];
   if (!plan) throw Error("Unknown D1 fixture");
   const build = await (await fetchData("wasm_build.json")).json();
   const wasmBytes = await (await fetchData("pkg/solver-mt/solver_bg.wasm")).arrayBuffer();
   const wasmHash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", wasmBytes)),
     b => b.toString(16).padStart(2, "0")).join("");
-  const module = await import("./pkg/solver-mt/solver.js");
-  await module.default();
   const identity = structuredClone(plan.identity);
   if (build.engine_revision !== identity.engine_revision) throw Error("WASM engine revision differs from lock");
-  await module.initThreadPool(identity.threads);
-  const game = module.GameManager.new();
-  try {
-    if (game.d1_raw_export_version() !== 1) throw Error("Build lacks the D1 raw export overlay");
+  return withGame(identity.threads, (game) => {
     const start = performance.now();
     initTree(game, identity);
     const memory_estimate_bytes = Number(game.memory_usage(false));
@@ -200,18 +241,30 @@ export async function captureD1(label) {
         exploitability_pct_pot: 100 * exploitability / identity.pot_chips, convergence_history: history,
         target_reached: exploitability <= target, memory_estimate_bytes, peak_ram: null},
     };
-  } finally {
-    game.free();
-    if (module.exitThreadPool) await module.exitThreadPool();
-  }
+  });
 }
 
-export async function downloadD1(label) {
-  const result = await captureD1(label);
-  const url = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], {type: "application/json"}));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = label + "-wasm.json";
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+// Uses the same module, pool, GameManager and cleanup as capture; does not
+// build a tree, allocate solver memory, start iterations, finalize or query.
+async function initializeD1() {
+  const plans = await (await fetchData("wasm_plans.json")).json();
+  const threads = plans["small-flop"].identity.threads;
+  return withGame(threads, (_game, version) => ({
+    version, isolated: crossOriginIsolated, context: "dedicated-worker",
+    threads, plans: Object.keys(plans).length,
+    // A non-blocking probe of the wait instruction's context restriction.
+    atomicsWait: Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 1, 0),
+  }));
 }
+
+self.addEventListener("message", async ({data}) => {
+  try {
+    if (data?.type === "initialize") reply({type: "result", value: await initializeD1()});
+    else if (data?.type === "capture") reply({type: "result", value: await captureD1(data.label)});
+    else throw Error("Unknown D1 worker request");
+  } catch (error) {
+    reportError(error);
+  } finally {
+    self.close();
+  }
+}, {once: true});

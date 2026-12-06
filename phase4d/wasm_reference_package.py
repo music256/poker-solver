@@ -10,7 +10,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 ARCHIVE = "Phase4D-D1-WASM-Reference.zip"
-STATIC = ("index.html", "capture_d1_wasm.mjs", "serve_d1_wasm.py")
+STATIC = ("index.html", "capture_d1_wasm.mjs", "d1_worker_client.mjs", "serve_d1_wasm.py")
 REQUIRED = {"solver.js", "solver_bg.wasm"}
 OPTIONAL = {"solver.d.ts", "solver_bg.wasm.d.ts", "README.md", "package.json", ".gitignore",
             "LICENSE", "LICENSE-APACHE", "LICENSE-MIT"}

@@ -34,19 +34,22 @@ jobs:
         run: |
           set -euo pipefail
           git merge-base --is-ancestor "$D1_COMMIT" "$GITHUB_SHA"
-          git diff --exit-code "$D1_COMMIT" -- phase4d/fixtures.json phase4d/d1_common.py phase4d/prepare_d1_wasm.py phase4d/index.html phase4d/serve_d1_wasm.py .github/workflows/build-phase4c.yml
-          python3 - "$D1_COMMIT" <<'PYTHON'
-          from pathlib import Path
-          from subprocess import check_output
-          import sys
-
-          path = "phase4d/capture_d1_wasm.mjs"
-          original = check_output(["git", "show", f"{sys.argv[1]}:{path}"])
-          before = b"  const game = new module.GameManager();\n"
-          after = b"  const game = module.GameManager.new();\n"
-          if original.count(before) != 1 or Path(path).read_bytes() != original.replace(before, after, 1):
-              raise SystemExit("Capture script differs from accepted D1 beyond the exact constructor hotfix")
-          PYTHON
+          git diff --exit-code "$D1_COMMIT" -- phase4d/fixtures.json phase4d/d1_common.py phase4d/prepare_d1_wasm.py phase4d/serve_d1_wasm.py .github/workflows/build-phase4c.yml
+          previous=0735d9eba5ae9b00132bd16701bd05e7c0406c79
+          git merge-base --is-ancestor "$previous" "$GITHUB_SHA"
+          # Only the reviewed Dedicated Worker integration may differ from the last reference.
+          git diff --exit-code "$previous" -- . \
+            ':(exclude).github/workflows/build-phase4d-wasm-reference.yml' \
+            ':(exclude)phase4d/index.html' ':(exclude)phase4d/capture_d1_wasm.mjs' \
+            ':(exclude)phase4d/d1_worker_client.mjs' ':(exclude)phase4d/wasm_reference_smoke.mjs' \
+            ':(exclude)phase4d/wasm_reference_package.py'
+          sha256sum --check <<'INTEGRATION_SHA256'
+          ffd9c369a62421db8c3692eb63e32f529dc983061f3a35ad55188b1a1715e943  phase4d/index.html
+          c23e0063ec0b142e020856863a6a39b0ef7d63d90a7336db0cbb9829be14377f  phase4d/capture_d1_wasm.mjs
+          bdeb29d1aa7475e0843bc23a9536fdad2fd860d6a28dbc3ba18ef236c9d8047a  phase4d/d1_worker_client.mjs
+          4f72e4b37fd22ee96386c5ff35094daa1e2ec1ea776a665afe794ba817d9ecc1  phase4d/wasm_reference_smoke.mjs
+          f4c57de1fd40ad49b16f9830756da8a94e3bcb2e189dc4b5409c20eb61e9df30  phase4d/wasm_reference_package.py
+          INTEGRATION_SHA256
           work="$RUNNER_TEMP/d1-wasm"
           mkdir -p "$work"
           git clone --quiet --no-checkout https://github.com/b-inary/wasm-postflop.git "$work/upstream"
