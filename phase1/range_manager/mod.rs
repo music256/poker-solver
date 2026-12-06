@@ -70,6 +70,7 @@ struct Override {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PrepareRequest {
+    expected_source_sha256: Option<String>,
     range_set: String,
     effective_stack_preflop_bb: Option<f64>,
     effective_stack_postflop_bb: Option<f64>,
@@ -433,10 +434,40 @@ fn inspect(
     Ok(result)
 }
 
+pub(super) fn check_chart_paths(args: &Value) -> RangeResult<(String, String, u32)> {
+    let request: PrepareRequest = serde_json::from_value(args.clone())
+        .map_err(|_| error("INVALID_ACTION_PATH", "Invalid chart mapping arguments"))?;
+    let chart = Installation::discover()?.load(&request.range_set)?;
+    let (_, mask) = normalize_board(&request.board)?;
+    let classes = combos_by_class();
+    for (position, path) in [
+        (&request.oop_position, &request.oop_path),
+        (&request.ip_position, &request.ip_path),
+    ] {
+        validate_path(&chart, position, path)?;
+        let compatible = classes.iter().any(|(class, combos)| {
+            path.iter().all(|step| chart.frequency(&step.spot, class, step.action) > 0.)
+                && combos.iter().any(|&(hi, lo)| !blocked(hi, lo, mask))
+        });
+        if !compatible {
+            return Err(error("EMPTY_FINAL_RANGE", "Chart action path has no combos on the flop"));
+        }
+    }
+    Ok((chart.identity.version, chart.identity.sha256, chart.identity.nominal_stack_bb))
+}
+
+pub(super) fn available_range_sets() -> Vec<String> {
+    let Ok(installation) = Installation::discover() else { return Vec::new() };
+    installation.names().filter(|name| installation.load(name).is_ok()).map(str::to_owned).collect()
+}
+
 pub(super) fn prepare(args: &Value) -> RangeResult<Value> {
     let request: PrepareRequest = serde_json::from_value(args.clone())
         .map_err(|_| error("INVALID_ACTION_PATH", "Invalid prepare_spot arguments or action; use j, r, c or f"))?;
     let chart = Installation::discover()?.load(&request.range_set)?;
+    if request.expected_source_sha256.as_ref().is_some_and(|sha| sha != &chart.identity.sha256) {
+        return Err(error("RANGE_SOURCE_CHANGED", "The selected chart changed after the hand history mapping"));
+    }
     let (board, mask) = normalize_board(&request.board)?;
     let preflop = stack(request.effective_stack_preflop_bb)?;
     let postflop = stack(request.effective_stack_postflop_bb)?;

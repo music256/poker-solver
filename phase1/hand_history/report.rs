@@ -60,12 +60,8 @@ impl Hand {
         if active == 2 {
             self.reasons.insert("SHORT_HANDED_TABLE_UNSUPPORTED");
         }
-        if (3..=5).contains(&active) {
-            if request.allow_shorthanded_6max_proxy {
-                self.warnings.insert("SHORT_HANDED_CHART_APPROXIMATION");
-            } else {
-                self.reasons.insert("SHORT_HANDED_PROXY_OPT_IN_REQUIRED");
-            }
+        if (3..=5).contains(&active) && !request.allow_shorthanded_6max_proxy {
+            self.reasons.insert("SHORT_HANDED_PROXY_OPT_IN_REQUIRED");
         }
         if request.range_set.is_none() {
             self.reasons.insert("RANGE_SET_NOT_SELECTED");
@@ -148,11 +144,46 @@ impl Hand {
         let get_fee = |name| fees.get(name).copied().map(dollars);
         let observed_fees = json!({"rake":get_fee("rake"),"jackpot":get_fee("jackpot"),"bingo":get_fee("bingo"),
             "fortune":get_fee("fortune"),"tax":get_fee("tax")});
-        if self.reasons.is_empty() {
-            self.reasons.insert("CHART_MAPPING_UNAVAILABLE");
+        let context = mapping::Context::from_ledger(ledger);
+        let paths = flop.and_then(|f| context.candidates(ledger, &f.players));
+        if count == 2 && active > 2 && stack.is_some_and(|depth| depth > 0.) && paths.is_none() {
+            self.reasons.insert("UNSUPPORTED_PREFLOP_LINE");
         }
+        let mut prepared_input = Value::Null;
+        let mut selected_chart = Value::Null;
+        let mut range_error = None;
+        if self.reasons.is_empty() {
+            if let (Some(range_set), Some(flop), Some(paths)) =
+                (request.range_set.as_deref(), flop, paths)
+            {
+                match mapping::prepare_input(ledger, flop, range_set, paths) {
+                    Ok((input, chart)) => {
+                        if chart["nominal_stack_bb"].as_f64() != start {
+                            self.warnings.insert("STACK_DEPTH_APPROXIMATION");
+                        }
+                        if (3..=5).contains(&active) {
+                            self.warnings.insert("SHORT_HANDED_CHART_APPROXIMATION");
+                        }
+                        self.warnings.insert("PREFLOP_SIZING_APPROXIMATION");
+                        prepared_input = input;
+                        selected_chart = chart;
+                        root["status"] = json!("prepare_only");
+                    }
+                    Err(code) => range_error = Some(code),
+                }
+            }
+        }
+        let ready = !prepared_input.is_null();
+        let mut blockers = codes(self.reasons);
+        if let Some(code) = range_error {
+            blockers.push(json!({"code":code}));
+        }
+        let available_range_sets = request
+            .range_set
+            .is_none()
+            .then(crate::range_manager::available_range_sets);
         json!({
-            "status":if accounting=="MISMATCH" {"ERROR"} else {"PARSED_UNSUPPORTED"},
+            "status":if accounting=="MISMATCH" {"ERROR"} else if ready {"OK"} else {"PARSED_UNSUPPORTED"},
             "error_code":(accounting=="MISMATCH").then_some("MONEY_ACCOUNTING_MISMATCH"),
             "hand_id":self.id,"format":"natural8_nlhe_cash","stakes":{"sb":dollars(ledger.sb),"bb":dollars(ledger.bb),
                 "sb_cents":ledger.sb,"bb_cents":ledger.bb,"currency":"USD"},
@@ -166,9 +197,10 @@ impl Hand {
             "accounting_status":accounting,"pot_reconciliation":{"status":accounting,
                 "computed_total":dollars(ledger.pot),"reported_total":reported.map(dollars),
                 "difference":reported.map(|r|dollars(ledger.pot-r)),"awards_total":dollars(awards),"deductions_total":dollars(fees_total)},
-            "range_set":request.range_set,"ready_to_prepare":false,"prepare_spot_input":null,"auto_solve":false,
+            "range_set":request.range_set,"available_range_sets":available_range_sets,"selected_chart":selected_chart,
+            "preflop_line":context.diagnostic(ledger),"ready_to_prepare":ready,"prepare_spot_input":prepared_input,"auto_solve":false,
             "required_solver_config":["rake","tree","settings"],
-            "blocking_reasons":codes(self.reasons),"warnings":codes(self.warnings)
+            "blocking_reasons":blockers,"warnings":codes(self.warnings)
         })
     }
 }

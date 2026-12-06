@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 mod ledger;
+mod mapping;
 mod report;
 
 use ledger::{Ledger, Move, Player};

@@ -22,6 +22,7 @@
       "required": ["range_set","oop_position","ip_position","oop_path","ip_path","board"],
       "properties": {
         "range_set": {"enum":["100bb","200bb"]},
+        "expected_source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
         "effective_stack_preflop_bb": {"type":"number","exclusiveMinimum":0},
         "effective_stack_postflop_bb": {"type":"number","exclusiveMinimum":0},
         "oop_position": {"$ref":"#/$defs/position"},
