@@ -1,0 +1,19 @@
+name: Personal Solver Kaggle Linux
+on:
+  push:
+    branches: [kaggle-linux]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Linux x86_64
+        run: bash kaggle/build-linux.sh
+      - name: Solve and query a synthetic hand
+        run: python3 -B kaggle/smoke.py kaggle-dist/personal-solver

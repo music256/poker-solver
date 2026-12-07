@@ -3,17 +3,32 @@
 use postflop_solver::*;
 mod range_manager;
 mod hand_history;
+#[cfg(target_os = "linux")]
+#[path = "linux_runtime/mod.rs"]
+mod linux_runtime;
+#[cfg(target_os = "linux")]
+use linux_runtime::{available, memory, root, supervise_cancel};
+#[cfg(windows)]
+const BUILD_TARGET: &str = "x86_64-pc-windows-msvc/sandybridge";
+#[cfg(target_os = "linux")]
+const BUILD_TARGET: &str = concat!("linux-", env!("PERSONAL_SOLVER_LINUX_ARCH"));
 use serde_json::{Value,json};
 use sha2::{Sha256,Digest};
-use std::{fs,io::{self,Read,Write,BufRead},path::{Path,PathBuf},process::{Command,Stdio},time::{Instant,Duration},os::windows::io::AsRawHandle,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
+use std::{fs,io::{self,Read,Write,BufRead},path::{Path,PathBuf},process::{Command,Stdio},time::{Instant,Duration},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
+#[cfg(windows)]
 use windows_sys::Win32::{Foundation::CloseHandle,System::{JobObjects::*,SystemInformation::{GlobalMemoryStatusEx,MEMORYSTATUSEX},ProcessStatus::{GetProcessMemoryInfo,PROCESS_MEMORY_COUNTERS},Threading::{GetCurrentProcess,CreateMutexW,WaitForSingleObject,ReleaseMutex,CreateEventW,OpenEventW,SetEvent,EVENT_MODIFY_STATE}}};
 const ENGINE:&str="9d1509fe5077d019825f833eed04b16d342dfda1";
 const MIB:u64=1048576;
 const QUOTA:u64=4096*MIB;
 type R<T>=Result<T,String>;
 fn fail(s:&str)->String{s.into()}
+#[cfg(windows)]
 fn available()->R<u64>{unsafe{let mut m:MEMORYSTATUSEX=std::mem::zeroed();m.dwLength=std::mem::size_of::<MEMORYSTATUSEX>() as u32;if GlobalMemoryStatusEx(&mut m)==0{Err(fail("SAFETY_GUARD_UNAVAILABLE"))}else{Ok(m.ullAvailPhys)}}}
+#[cfg(windows)]
 fn memory()->R<(usize,usize,usize)>{unsafe{let mut m:PROCESS_MEMORY_COUNTERS=std::mem::zeroed();m.cb=std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;if GetProcessMemoryInfo(GetCurrentProcess(),&mut m,m.cb)==0{Err(fail("SAFETY_GUARD_UNAVAILABLE"))}else{Ok((m.PeakWorkingSetSize,m.PeakPagefileUsage,m.PagefileUsage))}}}
+#[cfg(windows)]
 fn root()->R<PathBuf>{let p=PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA missing")?).join("PersonalSolver").join("cache");fs::create_dir_all(&p).map_err(err)?;Ok(p)}
 fn err(e:impl std::fmt::Display)->String{e.to_string()}
 fn read(p:&Path)->R<Value>{let f=fs::File::open(p).map_err(err)?;if f.metadata().map_err(err)?.len()>16*MIB{return Err(fail("INVALID_INPUT: JSON too large"));}serde_json::from_reader(f).map_err(err)}
@@ -217,7 +232,7 @@ fn solve(v:&Value,budget:u64,job_id:&str)->R<Value>{
  write(&tmp.join("input.json"),&input)?;
  save_data_to_file(&game,&id,tmp.join("solution.bin"),None)?;
  let mut audit=ActionTree::new(config.clone())?;let mut rows=Vec::new();dump(&mut audit,&mut Vec::new(),&mut rows)?;write(&tmp.join("tree.json"),&json!({"abstract_nodes":rows,"chance_cards":"query via turn:<card> or river:<card>"}))?;
- let (ws,commit,_)=memory()?;let mut summary=json!({"solution_id":id,"input_hash":input_hash,"schema_version":"1.0","engine_version":"0.1.0","engine_commit":ENGINE,"build_target":"x86_64-pc-windows-msvc/sandybridge","cache_hit":false,"status":if exp<=target{"OK"}else{"TARGET_NOT_REACHED"},"stop_reason":stop,"target_reached":exp<=target,"iterations":done,"tree_nodes":game.benchmark_node_count(),"tree_build_time_ms":build,"allocation_time_ms":allocation,"solve_time_ms":solve_ms,"estimated_memory_bytes":estimate,"peak_working_set_bytes":ws,"peak_commit_bytes":commit,"compression":compression,"exploitability_chips":exp,"exploitability_bb":exp/100.,"exploitability_pct_pot":100.*exp/config.starting_pot as f32,"convergence_history":history,"ev_baseline":"decision_point_fold_zero"});
+ let (ws,commit,_)=memory()?;let mut summary=json!({"solution_id":id,"input_hash":input_hash,"schema_version":"1.0","engine_version":"0.1.0","engine_commit":ENGINE,"build_target":BUILD_TARGET,"cache_hit":false,"status":if exp<=target{"OK"}else{"TARGET_NOT_REACHED"},"stop_reason":stop,"target_reached":exp<=target,"iterations":done,"tree_nodes":game.benchmark_node_count(),"tree_build_time_ms":build,"allocation_time_ms":allocation,"solve_time_ms":solve_ms,"estimated_memory_bytes":estimate,"peak_working_set_bytes":ws,"peak_commit_bytes":commit,"compression":compression,"exploitability_chips":exp,"exploitability_bb":exp/100.,"exploitability_pct_pot":100.*exp/config.starting_pot as f32,"convergence_history":history,"ev_baseline":"decision_point_fold_zero"});
  for (key,value) in final_progress.as_object().ok_or("progress object missing")? {
   summary[key]=value.clone();
  }
@@ -280,9 +295,12 @@ fn query_node(g:&mut PostFlopGame,v:&Value,id:&str,summary:&Value,input:&Value,m
 fn manage(v:&Value)->R<Value>{let p=root()?;match text(&v["action"])?{"list"=>{let mut rows=Vec::new();for e in fs::read_dir(&p).map_err(err)?{let e=e.map_err(err)?;let id=e.file_name().to_string_lossy().to_string();if valid_id(&id).is_ok(){rows.push(json!({"solution_id":id,"summary":read(&e.path().join("summary.json")).ok()}))}}Ok(json!({"solutions":rows,"storage_bytes":total_size(&p)?,"quota_bytes":QUOTA}))},"inspect"=>{let id=text(&v["solution_id"])?;valid_id(id)?;inspect_solution(&p.join(id),id)},"delete"=>{let id=text(&v["solution_id"])?;valid_id(id)?;if v["confirm"]!=true{return Err(fail("INVALID_INPUT: confirm deletion"))}fs::remove_dir_all(p.join(id)).map_err(err)?;Ok(json!({"status":"DELETED","solution_id":id}))},"export"=>{let id=text(&v["solution_id"])?;valid_id(id)?;let from=p.join(id);verify(&from,id)?;let to=PathBuf::from(text(&v["destination"])?);fs::create_dir(&to).map_err(err)?;for n in ["meta.json","input.json","summary.json","solution.bin","tree.json"]{fs::copy(from.join(n),to.join(n)).map_err(err)?;}Ok(json!({"status":"EXPORTED","destination":to}))},_=>Err(fail("INVALID_INPUT: unsupported manage action"))}}
 fn worker(v:&Value,budget:u64)->R<Value>{rayon::ThreadPoolBuilder::new().num_threads(4).build_global().map_err(err)?;match text(&v["operation"])?{"solve_spot"=>solve(&v["input"],budget,text(&v["worker_job_id"])? ),"query_solution"=>query(&v["input"],budget),"manage_solutions"=>manage(&v["input"]),_=>Err(fail("INVALID_INPUT: operation"))}}
 fn output(r:R<Value>)->Value{match r{Ok(v)=>v,Err(e)=>json!({"status":"ERROR","error":e})}}
+#[cfg(windows)]
 struct Handle(windows_sys::Win32::Foundation::HANDLE);impl Drop for Handle{fn drop(&mut self){unsafe{CloseHandle(self.0);}}}
+#[cfg(windows)]
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
 fn active_path()->R<PathBuf>{Ok(root()?.join(".active-job.json"))}
+#[cfg(windows)]
 fn control(v:&Value)->R<Value>{
  let active=active_path()?;let m=match read(&active){Ok(m)=>m,Err(_) =>return Ok(json!({"status":"IDLE"}))};
  if v["action"]=="stop" && m["operation"]!="solve_spot" {return Err(fail("INVALID_INPUT: stop requires a solve job"))}
@@ -300,6 +318,7 @@ fn control(v:&Value)->R<Value>{
 }
 struct Active(PathBuf);impl Drop for Active{fn drop(&mut self){let _=fs::remove_file(&self.0);}}
 fn supervise(v:&Value)->R<Value>{supervise_cancel(v,None,None)}
+#[cfg(windows)]
 fn supervise_cancel(v:&Value,cancel:Option<&AtomicBool>,mcp_job:Option<&McpJobState>)->R<Value>{
  if cancel.is_some_and(|c|c.load(Ordering::Acquire)){return Err(fail("CANCELLED"))}
  if v["operation"]=="manage_solutions" && (v["input"]["action"]=="status"||v["input"]["action"]=="cancel"||v["input"]["action"]=="stop"){return control(&v["input"])}
