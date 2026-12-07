@@ -67,13 +67,13 @@ pub(super) fn root() -> R<PathBuf> {
     Ok(path)
 }
 
-fn cache_lock() -> R<Option<File>> {
+pub(crate) fn try_lock(path: PathBuf) -> R<Option<File>> {
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(root()?.join(".lock"))
+        .open(path)
         .map_err(err)?;
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
         return Ok(Some(lock));
@@ -84,6 +84,10 @@ fn cache_lock() -> R<Option<File>> {
     } else {
         Err(err(error))
     }
+}
+
+fn cache_lock() -> R<Option<File>> {
+    try_lock(root()?.join(".lock"))
 }
 
 fn control(input: &Value) -> R<Value> {

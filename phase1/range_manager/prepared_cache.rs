@@ -7,16 +7,25 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 const ENTRY_LIMIT: usize = 256;
 const ENTRY_BYTES: u64 = 128 * 1024;
 const CACHE_DIRECTORY: &str = "prepared-ranges-v1";
 
+#[cfg(windows)]
 fn directory() -> RangeResult<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA").filter(|path| !path.is_empty())
         .ok_or_else(|| error("PREPARED_RANGE_CACHE_UNAVAILABLE", "LOCALAPPDATA is missing"))?;
     Ok(PathBuf::from(local).join("PersonalSolver").join(CACHE_DIRECTORY))
+}
+
+#[cfg(target_os = "linux")]
+fn directory() -> RangeResult<PathBuf> {
+    crate::linux_runtime::root()
+        .map(|root| root.join(CACHE_DIRECTORY))
+        .map_err(|detail| error("PREPARED_RANGE_CACHE_UNAVAILABLE", &detail))
 }
 
 fn identifier(metadata: &[u8]) -> String {
@@ -26,8 +35,10 @@ fn identifier(metadata: &[u8]) -> String {
     format!("{:x}", digest.finalize())
 }
 
+#[cfg(windows)]
 struct CacheLock(crate::Handle);
 
+#[cfg(windows)]
 impl CacheLock {
     fn acquire() -> RangeResult<Self> {
         let name = crate::wide("Local\\PersonalSolver-prepared-ranges-v1");
@@ -39,9 +50,37 @@ impl CacheLock {
     }
 }
 
+#[cfg(windows)]
 impl Drop for CacheLock {
     fn drop(&mut self) {
         unsafe { ReleaseMutex(self.0.0) };
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct CacheLock {
+    _file: fs::File,
+}
+
+#[cfg(target_os = "linux")]
+impl CacheLock {
+    fn acquire() -> RangeResult<Self> {
+        use std::time::{Duration, Instant};
+        let directory = directory()?;
+        let unavailable = |detail: &str| error("PREPARED_RANGE_CACHE_UNAVAILABLE", detail);
+        fs::create_dir_all(&directory).map_err(|_| unavailable("Cannot create prepared range cache"))?;
+        let path = directory.join(".lock");
+        let start = Instant::now();
+        loop {
+            if let Some(file) = crate::linux_runtime::try_lock(path.clone())
+                .map_err(|detail| unavailable(&detail))? {
+                return Ok(Self { _file: file });
+            }
+            if start.elapsed() >= Duration::from_secs(3) {
+                return Err(unavailable("Could not lock the local prepared range cache"));
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 }
 

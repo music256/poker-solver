@@ -14,9 +14,9 @@ const BUILD_TARGET: &str = "x86_64-pc-windows-msvc/sandybridge";
 const BUILD_TARGET: &str = concat!("linux-", env!("PERSONAL_SOLVER_LINUX_ARCH"));
 use serde_json::{Value,json};
 use sha2::{Sha256,Digest};
-use std::{fs,io::{self,Read,Write,BufRead},path::{Path,PathBuf},process::{Command,Stdio},time::{Instant,Duration},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
+use std::{fs,io::{self,Read,Write,BufRead},path::{Path,PathBuf},time::{Instant,Duration},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
 #[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
+use std::{os::windows::io::AsRawHandle, process::{Command, Stdio}};
 #[cfg(windows)]
 use windows_sys::Win32::{Foundation::CloseHandle,System::{JobObjects::*,SystemInformation::{GlobalMemoryStatusEx,MEMORYSTATUSEX},ProcessStatus::{GetProcessMemoryInfo,PROCESS_MEMORY_COUNTERS},Threading::{GetCurrentProcess,CreateMutexW,WaitForSingleObject,ReleaseMutex,CreateEventW,OpenEventW,SetEvent,EVENT_MODIFY_STATE}}};
 const ENGINE:&str="9d1509fe5077d019825f833eed04b16d342dfda1";
@@ -296,7 +296,9 @@ fn manage(v:&Value)->R<Value>{let p=root()?;match text(&v["action"])?{"list"=>{l
 fn worker(v:&Value,budget:u64)->R<Value>{rayon::ThreadPoolBuilder::new().num_threads(4).build_global().map_err(err)?;match text(&v["operation"])?{"solve_spot"=>solve(&v["input"],budget,text(&v["worker_job_id"])? ),"query_solution"=>query(&v["input"],budget),"manage_solutions"=>manage(&v["input"]),_=>Err(fail("INVALID_INPUT: operation"))}}
 fn output(r:R<Value>)->Value{match r{Ok(v)=>v,Err(e)=>json!({"status":"ERROR","error":e})}}
 #[cfg(windows)]
-struct Handle(windows_sys::Win32::Foundation::HANDLE);impl Drop for Handle{fn drop(&mut self){unsafe{CloseHandle(self.0);}}}
+struct Handle(windows_sys::Win32::Foundation::HANDLE);
+#[cfg(windows)]
+impl Drop for Handle{fn drop(&mut self){unsafe{CloseHandle(self.0);}}}
 #[cfg(windows)]
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
 fn active_path()->R<PathBuf>{Ok(root()?.join(".active-job.json"))}

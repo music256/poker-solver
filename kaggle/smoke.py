@@ -1,4 +1,5 @@
 """Run one synthetic river solve and query through the Linux CLI."""
+from fractions import Fraction
 import json
 import math
 import os
@@ -38,7 +39,6 @@ with tempfile.TemporaryDirectory(prefix="personal-solver-smoke-") as directory:
     assert run.returncode == 0, (root, run.stderr)
     assert root["available_actions"] == ["Check", "AllIn(500)"], root
     equity = root["combos"][0]["equity"]
-    from fractions import Fraction
     assert math.isclose(equity, float(Fraction(fixture["expected"]["root_equity"])), abs_tol=1e-6), root
     print(json.dumps({
         "status": solution["status"],
