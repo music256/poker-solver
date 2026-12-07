@@ -1,7 +1,7 @@
 name: Personal Solver Kaggle Linux
 on:
   push:
-    branches: [kaggle-linux]
+    branches: [kaggle-linux, bakdaeng-kaggle-phase1]
   workflow_dispatch:
 
 permissions:
@@ -11,9 +11,35 @@ jobs:
   build-and-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      matrix:
+        profile: [standard, heavy]
+    env:
+      PERSONAL_SOLVER_PROFILE: ${{ matrix.profile }}
+      PERSONAL_SOLVER_RUN_RUST_TESTS: '1'
     steps:
       - uses: actions/checkout@v4
       - name: Build Linux x86_64
         run: bash kaggle/build-linux.sh
       - name: Solve and query a synthetic hand
-        run: python3 -B kaggle/smoke.py kaggle-dist/personal-solver
+        run: |
+          if [[ "$PERSONAL_SOLVER_PROFILE" == "heavy" ]]; then
+            export PERSONAL_SOLVER_RAM_BUDGET_MIB=24576
+          fi
+          python3 -B kaggle/smoke.py kaggle-dist/personal-solver
+      - name: Check MCP HTTP bridge and notebook code
+        if: matrix.profile == 'heavy'
+        run: |
+          python3 -m pip install -r kaggle/requirements.txt
+          python3 -B -m unittest discover -s kaggle -p 'test_*.py' -v
+          python3 -B kaggle/smoke_bridge.py kaggle-dist/personal-solver
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for path in Path("kaggle").glob("bakdaeng_*.ipynb"):
+              notebook = json.loads(path.read_text())
+              for cell in notebook["cells"]:
+                  if cell["cell_type"] == "code":
+                      assert cell["execution_count"] is None and cell["outputs"] == [], path
+                      compile("".join(cell["source"]), str(path), "exec")
+          PY

@@ -15,3 +15,9 @@
 **/phase4c-private/
 **/*.hh
 **/private-benchmarks/
+
+# Linux build products and local credentials
+/kaggle-dist/
+**/.env
+**/.env.local
+**/.ipynb_checkpoints/

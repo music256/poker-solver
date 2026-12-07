@@ -420,6 +420,14 @@ fn tool_defs()->Value{
  {"name":"query_solution","description":"Read an existing native solution without solving again. Root node_path=[]; follow exact available_actions; turn check-check river example [\"Check\",\"Check\",\"river:Ah\"]. Action sizes are engine chips (100=1bb); EV BB fold-zero; frequencies and equity 0..1. Batch via nodes or single node_path. Optional combo filter (e.g. AQs or AhQh), pagination.","inputSchema":{"type":"object","required":["solution_id"],"oneOf":[{"required":["node_path"]},{"required":["nodes"]}],"properties":{"nodes":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","required":["node_path"],"properties":{"node_path":{"type":"array","items":{"type":"string"},"maxItems":128},"combo":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":32}}}},"solution_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"node_path":{"type":"array","items":{"type":"string"},"maxItems":128},"combo":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}}}},
  {"name":"manage_solutions","description":"List/inspect cached solutions; job_status polls asynchronous solve/query and job_stop finalizes a solve and job_cancel discards active work by job_id. status/cancel refer to shared CLI worker. Export to a new directory or delete only with explicit user authorization and confirm=true.","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["list","inspect","export","delete","status","cancel","stop","job_status","job_cancel","job_stop"]},"solution_id":{"type":"string"},"destination":{"type":"string"},"confirm":{"type":"boolean"},"job_id":{"type":"string"}}}}
  ]);
+ #[cfg(target_os = "linux")]
+ if std::env::var("PERSONAL_SOLVER_PROFILE").as_deref() == Ok("heavy") {
+  let target = if cfg!(target_feature = "avx2") {"AVX2 build"} else {"non-AVX2 build; rebuild with the heavy Linux build profile"};
+  let existing = tools[0]["description"].as_str().expect("solve description");
+  tools[0]["description"] = json!(format!(
+   "Bak-Daeng High-RAM Cloud Solver (30 GB RAM target, {target}). Supports multi-sizing flop, turn and river trees (e.g. 2-4 bet/raise sizes), overbets, and turn/river donk sizes where applicable. RAM Guard still applies; large trees can be refused. Suggested Natural8 Rush & Cash NL2 rake: rate 0.05, cap_bb 3.0 (rake only; exclude jackpot/other fees). Set rake explicitly for the hand. {existing}"
+  ));
+ }
  tools.as_array_mut().expect("MCP tools array").extend(
   range_manager::tool_definitions().as_array().expect("range tools array").iter().cloned()
  );

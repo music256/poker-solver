@@ -24,27 +24,8 @@ fn proc_kib(data: &str, key: &str) -> R<u64> {
     kib.checked_mul(1024).ok_or_else(|| fail("SAFETY_GUARD_UNAVAILABLE: memory overflow"))
 }
 
-pub(super) fn available() -> R<u64> {
-    let memory = fs::read_to_string("/proc/meminfo").map_err(err)?;
-    let host = proc_kib(&memory, "MemAvailable:")?;
-    let cgroup = fs::read_to_string("/proc/self/cgroup").map_err(err)?;
-    let relative = cgroup.lines().find_map(|line| line.strip_prefix("0::")).unwrap_or("/");
-    let directory = PathBuf::from("/sys/fs/cgroup").join(relative.trim_start_matches('/'));
-    let mut available = host;
-    for path in directory.ancestors().take_while(|path| path.starts_with("/sys/fs/cgroup")) {
-        let limit = match fs::read_to_string(path.join("memory.max")) {
-            Ok(limit) => limit,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(err(error)),
-        };
-        if limit.trim() != "max" {
-            let limit = limit.trim().parse::<u64>().map_err(err)?;
-            let used = fs::read_to_string(path.join("memory.current")).map_err(err)?;
-            available = available.min(limit.saturating_sub(used.trim().parse::<u64>().map_err(err)?));
-        }
-    }
-    Ok(available)
-}
+mod ram;
+pub(crate) use ram::available;
 
 pub(super) fn memory() -> R<(usize, usize, usize)> {
     let status = fs::read_to_string("/proc/self/status").map_err(err)?;
@@ -123,7 +104,12 @@ fn control(input: &Value) -> R<Value> {
 
 fn worker_budget() -> R<u64> {
     let bytes = available()?;
-    let budget = (2560 * MIB).min(bytes.saturating_mul(60) / 100);
+    let configured = match std::env::var("PERSONAL_SOLVER_RAM_BUDGET_MIB") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => return Err(fail("SAFETY_GUARD_UNAVAILABLE: invalid RAM budget environment")),
+    };
+    let budget = ram::effective_budget(bytes, configured.as_deref())?;
     if budget < 64 * MIB {
         return Err(format!(
             "MEMORY_PRESSURE: available_bytes={bytes}; effective_budget_bytes={budget}; buffer_bytes={RAM_BUFFER}"

@@ -42,7 +42,15 @@ export PERSONAL_SOLVER_LINUX_ARCH="$(uname -m)"
 rustup toolchain install 1.85.1 --profile minimal
 (
     cd -- "$engine"
+    if [[ "${PERSONAL_SOLVER_PROFILE:-}" == heavy ]]; then
+        [[ "$PERSONAL_SOLVER_LINUX_ARCH" == x86_64 ]] || { echo "Heavy build requires Linux x86_64" >&2; exit 1; }
+        export RUSTFLAGS="-C target-cpu=x86-64-v3"
+        unset CARGO_ENCODED_RUSTFLAGS
+    fi
     cargo +1.85.1 generate-lockfile
+    if [[ "${PERSONAL_SOLVER_RUN_RUST_TESTS:-}" == 1 ]]; then
+        cargo +1.85.1 test --locked --release --no-default-features --features bincode,rayon --example personal-solver linux_runtime::ram::tests::
+    fi
     cargo +1.85.1 build --locked --release --no-default-features --features bincode,rayon --example personal-solver
 )
 install -m 0755 "$engine/target/release/examples/personal-solver" "$destination/personal-solver"
