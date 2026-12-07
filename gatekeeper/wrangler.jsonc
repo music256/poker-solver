@@ -1,0 +1,20 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "bak-daeng-mcp-gatekeeper",
+  "main": "./src/worker.js",
+  "compatibility_date": "2026-12-07",
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "observability": { "enabled": false },
+  "vars": {
+    "PUBLIC_ORIGIN": "https://bak-daeng-mcp-gatekeeper.tanupong-5444.workers.dev"
+  },
+  "kv_namespaces": [
+    { "binding": "SOLVER_KV", "id": "c0ba13d3fe3b4c6683e13512927e9c39" }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "OAUTH_LEDGER", "class_name": "OAuthLedger" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OAuthLedger"] }]
+}

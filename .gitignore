@@ -21,3 +21,9 @@
 **/.env
 **/.env.local
 **/.ipynb_checkpoints/
+
+# Cloudflare Worker local inputs, credentials and build caches
+/gatekeeper/node_modules/
+/gatekeeper/.wrangler/
+/gatekeeper/.dev.vars*
+/gatekeeper/dist/

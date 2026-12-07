@@ -25,6 +25,8 @@ range-config.json
 
 ## 2. Run แบบไม่คอมไพล์
 
+ใช้ [คู่มือ Gatekeeper เฟส 2](../gatekeeper/DEPLOY_STEPS.md) เพื่อ deploy และตั้งค่าตัวกลางก่อน
+
 1. นำเข้า [bakdaeng_run.ipynb](bakdaeng_run.ipynb) เป็น Private Notebook เปิด Internet. ใช้ **Interactive Session** ไม่ใช่ Save & Run All. Add Input → เลือก Private Dataset แล้วใส่ path โฟลเดอร์จริงใน `DATASET_DIR` (ใต้ `/kaggle/input/`).
 2. เปิด Kaggle Secrets และให้ Notebook นี้เข้าถึง `WORKER_REGISTER_URL` กับ `INTERNAL_BRIDGE_SECRET`. ใช้ secret ที่สุ่มอย่างน้อย 32 อักขระ เช่น ค่าจาก `secrets.token_hex(32)`; ต้องตรงกับ registry ฝั่งของคุณ. ห้ามใส่ค่าจริงใน Notebook, Dataset หรือ GitHub.
 3. Run All. Notebook ตรวจ CPU, checksum, middleware auth, MCP initialize และ tools/list ทั้ง loopback และ Tunnel **ไม่สั่ง Solve**. ข้อความ **Bak-Daeng Ready** จะแสดงเมื่อ registry ตอบ 2xx เท่านั้น.
@@ -40,15 +42,15 @@ Content-Type: application/json
 ```
 
 ```json
-{"url":"https://example-random.trycloudflare.com/mcp"}
+{"backend_url":"https://example-random.trycloudflare.com"}
 ```
 
-หาก registry ของคุณใช้ชื่อฟิลด์อื่น ให้แก้ `REGISTRATION_FIELD`. เฟสนี้ไม่สร้าง/แก้ registry; ฝั่ง registry ต้องยืนยัน secret, อัปเดต URL ล่าสุด และจัดการ URL ที่หมดอายุเอง. Notebook รายงานตัวหนึ่งครั้งต่อการเริ่ม session.
+`WORKER_REGISTER_URL` ต้องลงท้ายด้วย `/internal/register`. Notebook ส่ง origin เปล่า ไม่ต่อ `/mcp`; Gatekeeper เป็นฝ่ายต่อ path เองเมื่อส่งคำขอ. Notebook รายงานตัวหนึ่งครั้งต่อการเริ่ม session. Binary และ Bridge จากเฟส 1 ยังใช้ได้ ไม่ต้อง build ใหม่.
 
 ### ใช้ MCP ผ่าน URL ที่ registry ส่งต่อ
 
 - `POST /mcp` รับ MCP JSON-RPC แบบ Streamable HTTP **JSON response เท่านั้น**; Quick Tunnel ไม่รองรับ SSE. ไม่มี session ID ฝั่ง HTTP; ตัว solver เป็น STDIO process เดียวและใช้ async lock ไม่ให้ RPC ชนกัน.
-- MCP client/proxy ที่เรียก upstream ต้องใส่ `X-Bridge-Secret: <INTERNAL_BRIDGE_SECRET>` ทุก request. ไม่มี secret หรือผิดได้ 403. **ห้าม** ฝัง secret ใน browser frontend หรือ URL.
+- Gatekeeper ที่เรียก upstream จะใส่ `X-Bridge-Secret: <INTERNAL_BRIDGE_SECRET>` ทุก request. ไม่มี secret หรือผิดได้ 403. **ห้าม** ฝัง secret ใน browser frontend หรือ URL.
 - `GET /health` ตอบสถานะ worker โดยไม่เผยชาร์ต, ข้อมูล Solve, URL registry หรือ Secrets.
 - `solve_spot` ใน heavy profile บอกความสามารถ multi-sizing และแนะนำ N8 R&C NL2 rake `rate: 0.05`, `cap_bb: 3.0`; เป็นคำแนะนำ ไม่แก้ค่าของมือโดยอัตโนมัติ และไม่รวม Jackpot/ค่าธรรมเนียมอื่น. ระบุ rake ให้ตรงกับมือที่ศึกษา.
 - ชาร์ตไม่ถูกแนบไปกับ registration, แต่ผู้ถือ secret สามารถเรียก solver tools ที่อ่านข้อมูลจากชาร์ตได้. URL แบบสุ่มไม่ใช่การยืนยันตัวตน. หาก secret หลุดให้หยุด session และเปลี่ยนทันที.
