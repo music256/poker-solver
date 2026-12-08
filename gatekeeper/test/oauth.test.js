@@ -184,3 +184,16 @@ test("expired code and expired access never authorize; valid refresh can recover
   const b = await (await f.refresh(a.refresh_token)).json();
   assert.ok(await f.canUse(b.access_token));
 });
+
+test("round-trips long Gemini state and rejects state over 4096 characters", async () => {
+  const f = fixture();
+  for (const size of [1088, 4096]) {
+    const state = "a".repeat(size - 4) + "+&=_";
+    const {body, headers} = await f.consent({state});
+    const result = await f.post("/oauth/authorize", {...body, passcode: f.env.OWNER_PASSCODE}, headers);
+    assert.equal(result.status, 303, await result.clone().text());
+    assert.equal(new URL(result.headers.get("Location")).searchParams.get("state"), state);
+  }
+  const over = f.authorizeParams({state: "a".repeat(4097)});
+  assert.equal((await f.request("/oauth/authorize?" + over)).status, 400);
+});

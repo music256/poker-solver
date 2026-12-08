@@ -6,6 +6,9 @@ const ACCESS_TTL = 3600;
 const REFRESH_TTL = 30 * 24 * 3600;
 const SCOPE = "solver";
 const MAX_FORM_BYTES = 16384;
+const MAX_STATE_LENGTH = 4096;
+// Leave room in the form body for the signature and URL-encoded passcode.
+const MAX_TICKET_LENGTH = 14500;
 const GOOGLE_CALLBACKS = new Set([
   "oauth-redirect.googleusercontent.com",
   "oauth-redirect-sandbox.googleusercontent.com",
@@ -106,7 +109,7 @@ function validation(params, env, origin) {
     && params.get("code_challenge_method") === "S256" && OPAQUE.test(challenge ?? "")
     && (!params.has("resource") || params.get("resource") === resource)
     && (!params.get("scope") || params.get("scope") === SCOPE)
-    && (state === null || state.length <= 1024)
+    && (state === null || state.length <= MAX_STATE_LENGTH)
     ? {redirect, resource, challenge, state} : null;
 }
 
@@ -185,13 +188,14 @@ async function authorize(request, env, origin, url) {
     const csrf = random();
     const expires = Date.now() + CODE_TTL * 1000;
     const ticket = b64(utf8.encode(JSON.stringify({grant, csrf, expires})));
+    if (ticket.length > MAX_TICKET_LENGTH) return plain("Invalid authorization request", 400);
     return consentPage(ticket, await signed(ticket, env), grant.redirect, csrf);
   }
   if (request.method !== "POST") return plain("Method Not Allowed", 405, {Allow: "GET, POST"});
   if (request.headers.has("Origin") && request.headers.get("Origin") !== origin) return plain("Forbidden", 403);
   const params = await form(request);
   const ticket = params?.get("ticket") ?? "";
-  if (!/^[A-Za-z0-9_-]{1,6000}$/.test(ticket)
+  if (ticket.length > MAX_TICKET_LENGTH || !/^[A-Za-z0-9_-]+$/.test(ticket)
     || !await matches(params.get("signature"), await signed(ticket, env))) {
     return plain("Invalid or expired approval form", 403);
   }
