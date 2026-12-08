@@ -37,10 +37,18 @@ test("workerd: owner OAuth, registration, isolated auth headers and offline resu
       for (const header of ["authorization", "cookie", "origin", "x-other-secret", "mcp-session-id"]) {
         assert.equal(req.headers.get(header), null, header);
       }
-      assert.equal(req.headers.get("mcp-protocol-version"), "2025-11-25");
+      assert.equal(req.headers.get("mcp-protocol-version"), "2025-03-26");
+      assert.equal(req.headers.get("mcp-method"), null);
+      assert.equal(req.headers.get("mcp-name"), null);
       if (outcome === "offline") return new Response(null, { status: 502 });
       if (outcome === "redirect") return Response.redirect("https://example.test/no-follow", 307);
       const rpc = await req.json();
+      assert.ok(!rpc.params?._meta, "bridge must receive legacy params");
+      if (rpc.method === "tools/call") {
+        assert.deepEqual(rpc.params, { name: "list_ranges", arguments: {} });
+        if (outcome === "rpc-error") return Response.json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32602, message: "Bad arguments" } });
+        return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "fixture" }] } });
+      }
       return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { tools: [] } });
     },
   }));
@@ -119,6 +127,51 @@ test("workerd: owner OAuth, registration, isolated auth headers and offline resu
   assert.equal(offline.result.isError, true);
   assert.equal(offline.result.content[0].text, OFFLINE);
   outcome = "redirect";
-  assert.equal((await (await send("ping")).json()).error.message, OFFLINE);
+  assert.equal((await (await send("tools/list")).json()).error.message, OFFLINE);
   assert.equal(forwarded, 3);
+
+  const version = "2026-07-28", versionKey = "io.modelcontextprotocol/protocolVersion";
+  const serverKey = "io.modelcontextprotocol/serverInfo";
+  const modern = (method, params = {}, patch = {}) => request("/mcp", {
+    method: "POST", headers: {
+      Authorization: "Bearer " + bearer, "Content-Type": "application/json",
+      "MCP-Protocol-Version": version, "Mcp-Method": method, ...(params.name && { "Mcp-Name": params.name }),
+      ...patch,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: "gemini", method, params: { _meta: { [versionKey]: version }, ...params } }),
+  });
+
+  const discovered = await (await modern("server/discover")).json();
+  assert.equal(discovered.result.resultType, "complete");
+  assert.deepEqual(discovered.result.supportedVersions, [version, "2025-11-25", "2025-06-18", "2025-03-26"]);
+  assert.equal(discovered.result._meta[serverKey].name, "bak-daeng-mcp-gatekeeper");
+  assert.equal(discovered.result.ttlMs, 0);
+  assert.equal(discovered.result.cacheScope, "private");
+  assert.equal((await (await modern("initialize")).json()).result.protocolVersion, version);
+  assert.equal((await (await modern("ping")).json()).result.resultType, "complete");
+  assert.equal((await modern("tools/list", {}, { "Mcp-Method": "ping" })).status, 400);
+  assert.equal((await modern("tools/call", { name: "list_ranges" }, { "Mcp-Name": "different" })).status, 400);
+  assert.equal((await modern("ping", {}, { Origin: "https://foreign.example" })).status, 403);
+  assert.equal(forwarded, 3, "discovery, initialization, ping and rejected requests must not call Kaggle");
+
+  outcome = "normal";
+  const list = (await (await modern("tools/list")).json()).result;
+  assert.deepEqual(list.tools, []);
+  assert.equal(list.resultType, "complete");
+  assert.equal(list.cacheScope, "private");
+  const call = await (await modern("tools/call", { name: "list_ranges", arguments: {} })).json();
+  assert.equal(call.id, "gemini");
+  assert.equal(call.result.resultType, "complete");
+  assert.equal(call.result._meta[serverKey].name, "bak-daeng-mcp-gatekeeper");
+  assert.equal(call.result.content[0].text, "fixture");
+
+  outcome = "rpc-error";
+  const error = await (await modern("tools/call", { name: "list_ranges", arguments: {} })).json();
+  assert.deepEqual(error, { jsonrpc: "2.0", id: "gemini", error: { code: -32602, message: "Bad arguments" } });
+  outcome = "offline";
+  const baked = (await (await modern("tools/call", { name: "list_ranges", arguments: {} })).json()).result;
+  assert.equal(baked.resultType, "complete");
+  assert.equal(baked.isError, true);
+  assert.equal(baked.content[0].text, OFFLINE);
+  assert.equal(forwarded, 7);
 });
