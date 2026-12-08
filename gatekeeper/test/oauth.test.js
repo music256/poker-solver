@@ -64,6 +64,7 @@ function fixture() {
   async function consent(change) {
     const get = await request("/oauth/authorize?" + authorizeParams(change));
     assert.equal(get.status, 200, await get.clone().text());
+    assert.equal(get.headers.get("Referrer-Policy"), "same-origin");
     const content = await get.text();
     const field = (name) => content.match(new RegExp('name="' + name + '" value="([^"]+)"'))[1];
     return {body: {ticket: field("ticket"), signature: field("signature")},
@@ -128,6 +129,7 @@ test("requires valid CSRF cookie, origin, ticket and passcode; bounds failed att
   const good = {...body, passcode: f.env.OWNER_PASSCODE};
   assert.equal((await f.post("/oauth/authorize", good, {Origin: origin})).status, 403);
   assert.equal((await f.post("/oauth/authorize", good, {...headers, Origin: "https://evil.example"})).status, 403);
+  assert.equal((await f.post("/oauth/authorize", good, {...headers, Origin: "null"})).status, 403);
   assert.equal((await f.post("/oauth/authorize", {...good, ticket: body.ticket + "a"}, headers)).status, 403);
   for (let i = 0; i < 5; i++)
     assert.equal((await f.post("/oauth/authorize", {...body, passcode: "incorrect"}, headers)).status, 403);

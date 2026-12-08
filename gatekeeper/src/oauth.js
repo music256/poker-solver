@@ -161,6 +161,7 @@ function consentPage(data, signature, callback, csrf) {
     + 'autocomplete="current-password" required autofocus></label> <button type="submit">อนุญาต</button>'
     + '</form></main></html>';
   return new Response(page, {headers: {...headers, "Content-Type": "text/html; charset=utf-8",
+    "Referrer-Policy": "same-origin",
     "Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' "
       + new URL(callback).origin,
     "X-Frame-Options": "DENY",
