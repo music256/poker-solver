@@ -10,6 +10,17 @@ const redirect = "https://oauth-redirect.googleusercontent.com/r/local-test";
 const verifier = "local-mock-only-A2_~-.0123456789abcdefghijklmno";
 const challenge = createHash("sha256").update(verifier).digest("base64url");
 
+async function approvedCallback(response) {
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Location"), null);
+  assert.equal(response.headers.get("Referrer-Policy"), "no-referrer");
+  assert.match(response.headers.get("Set-Cookie"), /Max-Age=0/);
+  const html = await response.text();
+  const match = html.match(/<a rel="noreferrer" href="([^"]+)">กลับไป Gemini \/ Return to Gemini<\/a>/);
+  assert.ok(match, "expected a manual link to Gemini");
+  return new URL(match[1].replaceAll("&amp;", "&"));
+}
+
 function fixture() {
   const db = new DatabaseSync(":memory:");
   let alarm = null;
@@ -75,8 +86,7 @@ function fixture() {
     const {body, headers, csp} = await consent();
     assert.match(csp, /form-action 'self' https:\/\/oauth-redirect\.googleusercontent\.com/);
     const response = await post("/oauth/authorize", {...body, passcode: env.OWNER_PASSCODE}, headers);
-    assert.equal(response.status, 303, await response.clone().text());
-    const location = new URL(response.headers.get("Location"));
+    const location = await approvedCallback(response);
     assert.equal(location.origin + location.pathname, redirect);
     assert.equal(location.searchParams.get("state"), "local-state");
     const result = location.searchParams.get("code");
@@ -193,8 +203,7 @@ test("round-trips long Gemini state and rejects state over 4096 characters", asy
     const state = "a".repeat(size - 4) + "+&=_";
     const {body, headers} = await f.consent({state});
     const result = await f.post("/oauth/authorize", {...body, passcode: f.env.OWNER_PASSCODE}, headers);
-    assert.equal(result.status, 303, await result.clone().text());
-    assert.equal(new URL(result.headers.get("Location")).searchParams.get("state"), state);
+    assert.equal((await approvedCallback(result)).searchParams.get("state"), state);
   }
   const over = f.authorizeParams({state: "a".repeat(4097)});
   assert.equal((await f.request("/oauth/authorize?" + over)).status, 400);

@@ -71,8 +71,12 @@ test("workerd: owner OAuth, registration, isolated auth headers and offline resu
     method: "POST", redirect: "manual", headers: { Cookie: cookie, Origin: origin },
     body: new URLSearchParams({ ticket: input("ticket"), signature: input("signature"), passcode }),
   });
-  assert.equal(confirmed.status, 303);
-  const redirectUrl = new URL(confirmed.headers.get("location"));
+  assert.equal(confirmed.status, 200);
+  assert.equal(confirmed.headers.get("location"), null);
+  const approvedHtml = await confirmed.text();
+  const href = approvedHtml.match(/<a rel="noreferrer" href="([^"]+)">/);
+  assert.ok(href);
+  const redirectUrl = new URL(href[1].replaceAll("&amp;", "&"));
   assert.equal(redirectUrl.searchParams.get("state"), "expected-state");
   const tokenRequest = () => request("/oauth/token", {
     method: "POST",

@@ -230,7 +230,15 @@ async function authorize(request, env, origin, url) {
   const callback = new URL(redirect);
   callback.searchParams.set("code", code);
   if (state !== null) callback.searchParams.set("state", state);
-  return new Response(null, {status: 303, headers: {...headers, Location: callback.toString(),
+  // A link starts a fresh navigation, outside the consent form's redirect chain.
+  const approved = '<!DOCTYPE html><html lang="th"><meta charset="utf-8">'
+    + '<meta name="viewport" content="width=device-width,initial-scale=1">'
+    + '<title>Bak-Daeng MCP Gatekeeper</title><main><h1>อนุญาตแล้ว</h1>'
+    + '<p><a rel="noreferrer" href="' + htmlescape(callback.toString())
+    + '">กลับไป Gemini / Return to Gemini</a></p></main></html>';
+  return new Response(approved, {headers: {...headers, "Content-Type": "text/html; charset=utf-8",
+    "Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    "X-Frame-Options": "DENY",
     "Set-Cookie": CSRF_COOKIE + "=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"}});
 }
 
